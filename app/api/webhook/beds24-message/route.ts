@@ -573,6 +573,7 @@ async function pollAndProcessUnreadMessages(redis: Redis | null): Promise<void> 
             messageId: m.id,
             messageText: m.message,
             urgent: urgency.urgent,
+            urgentLabels: urgency.labels,
           });
           continue;
         }
@@ -829,10 +830,12 @@ interface AiReviewArgs {
   messageText: string;
   /** Urgent messages are always answered by a human — never auto-sent. */
   urgent?: boolean;
+  /** Why it is urgent (alert labels) — steers the holding-reply draft. */
+  urgentLabels?: string[];
 }
 
 async function aiReviewDraft(args: AiReviewArgs): Promise<void> {
-  const { redis, bookingId, messageId, messageText, urgent } = args;
+  const { redis, bookingId, messageId, messageText, urgent, urgentLabels } = args;
   const reservationNumber = `BH-${bookingId}`;
 
   // Detect the guest's language (+ category for a nicer panel label). The
@@ -870,6 +873,7 @@ async function aiReviewDraft(args: AiReviewArgs): Promise<void> {
       perks,
       history,
       language: detection.language,
+      urgent: urgent ? { labels: urgentLabels ?? [] } : undefined,
     });
     draftText = result.draftText;
     model = result.model;

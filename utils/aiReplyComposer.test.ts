@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Reservation } from "@/types/reservation";
-import { buildBookingBlock } from "./aiReplyComposer";
+import { buildBookingBlock, buildUrgentBlock } from "./aiReplyComposer";
 
 // The webhook's context shape: `room` = the booking the guest wrote on,
 // `linkedRooms` = the guest's other apartments.
@@ -55,5 +55,19 @@ describe("buildBookingBlock — parking", () => {
     expect(block).toContain("2 parking spaces — 1 for the apartment(s) plus 1 extra agreed with the guest — O.308 → space 152, space 17 (extra)");
     expect(block).toContain("up to 2 cars");
     expect(block).not.toContain("2 apartments");
+  });
+});
+
+describe("buildUrgentBlock", () => {
+  it("is empty for a normal message", () => {
+    expect(buildUrgentBlock(undefined)).toBe("");
+  });
+
+  it("asks for a short holding reply without repeating standard info", () => {
+    const block = buildUrgentBlock({ labels: ["parking space occupied"] });
+    expect(block).toContain("URGENT — LIVE PROBLEM (parking space occupied)");
+    expect(block).toContain("SHORT holding reply");
+    expect(block).toContain("no space number");
+    expect(block).toContain("Never reply SKIP");
   });
 });

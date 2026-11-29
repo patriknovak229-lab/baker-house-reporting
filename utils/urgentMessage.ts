@@ -53,6 +53,14 @@ const URGENT_PATTERNS: Array<{ label: string; re: RegExp }> = [
     label: 'toilet / no access to apartment',
     re: /(toilet (is )?(blocked|clogged|overflow\w*)|ucpan\w* (záchod|zachod|wc)|záchod nefunguje|zachod nefunguje|apartment (is )?(not ready|occupied|dirty)|someone (is )?(in|already in) (our|the) (apartment|room)|byt (je )?obsazen\w*)/i,
   },
+  {
+    label: 'parking space occupied',
+    // The guest is at the garage and their space is taken — the operator has
+    // to sort it out now (BH-96392979, 29 Nov 2026). Needs "space/spot/místo"
+    // AND "occupied/taken/obsazené" close together, so "is parking occupied
+    // at night?" style questions stay quiet.
+    re: /((parking )?(space|spot|place|bay)\b[^.?!\n]{0,40}\b(is |was )?(occupied|taken|blocked)|someone(['’]s| is)? (parked|parking) (in|on) (our|my) (space|spot)|(parkovací |parkovaci )?(místo|misto|stání|stani)[^.?!\n]{0,40}\b(je |bylo )?(obsazen\w*|zabran\w*|zablokovan\w*)|(našem|nasem|mém|mem) (místě|miste)[^.?!\n]{0,30}(stojí|stoji|parkuje)|(stojí|stoji|parkuje)[^.?!\n]{0,30}na (našem|nasem|mém|mem) (místě|miste)|(stellplatz|parkplatz)\b[^.?!\n]{0,40}\b(ist )?(besetzt|belegt)|miejsce\b[^.?!\n]{0,40}\b(jest )?zajęte)/i,
+  },
 ];
 
 export interface UrgencyResult {

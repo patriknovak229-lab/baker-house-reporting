@@ -24,6 +24,13 @@ describe('matchUrgentKeywords — fires', () => {
     'Nejde odemknout dveře',
     'Water leaking from the ceiling',
     'Heizung funktioniert nicht',
+    'Dobrý den, už jsme na parkovišti, ale parkovací místo číslo 16 je obsazené.',
+    'Právě jsem na parkovišti a parkovací místo číslo 16 je obsazené.',
+    'Our parking space is occupied by another car',
+    'Someone is parked in our spot',
+    'Na našem místě stojí cizí auto',
+    'Unser Stellplatz ist besetzt',
+    'Nasze miejsce parkingowe jest zajęte',
   ])('%s', (msg) => {
     expect(matchUrgentKeywords(msg).urgent).toBe(true);
   });
@@ -33,6 +40,9 @@ describe('matchUrgentKeywords — stays quiet on everyday messages', () => {
   it.each([
     'Děkuji za pomoc, vše v pořádku',
     'Can you help me with parking?',
+    'Which parking space is ours?',
+    'Je parkovací místo v ceně?',
+    'Can we keep the space until 12:00?',
     'Can we smoke on the balcony?',
     'Is the Špilberk zámek worth a visit?',
     'Thank you, see you tomorrow!',

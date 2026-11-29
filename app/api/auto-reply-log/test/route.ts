@@ -107,6 +107,7 @@ export async function POST(req: NextRequest) {
     perks: { earlyCheckIn: !!body.earlyCheckIn, lateCheckout: !!body.lateCheckout },
     history: [],
     language: lang,
+    urgent: urgency.urgent ? { labels: urgency.labels } : undefined,
   });
   const draftCs = composed.draftText;
 

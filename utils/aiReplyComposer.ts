@@ -52,6 +52,10 @@ export interface ComposeInput {
    *  greeting uses the Czech vocative ("Dobrý den Ivane") — only when the
    *  reply goes out in Czech. */
   language?: string;
+  /** The message was flagged urgent (Telegram alert already sent). The draft
+   *  must then be a short holding reply, never general info — e.g. "my space
+   *  is taken" must not get the space number + garage directions back. */
+  urgent?: { labels: string[] };
 }
 
 export interface ComposeResult {
@@ -175,6 +179,20 @@ export function buildBookingBlock(input: ComposeInput): string {
   return lines.join('\n');
 }
 
+/** Urgent → holding reply only. The operator is already alerted and fixes the
+ *  problem; the guest needs to hear "we're on it" plus the one stopgap, not
+ *  the standard info they already have. */
+export function buildUrgentBlock(urgent: ComposeInput['urgent']): string {
+  if (!urgent) return '';
+  const why = urgent.labels.length ? ` (${urgent.labels.join(', ')})` : '';
+  return [
+    `# URGENT — LIVE PROBLEM${why}`,
+    'The guest is reporting a problem happening right now. The operator has already been alerted and is handling it personally.',
+    'Write a SHORT holding reply (2–3 sentences): apologise, say we are sorting it out right now and will get back to them within minutes, and give ONLY the immediate stopgap from the KNOWLEDGE BASE if there is one (e.g. an occupied parking space → park in the nearest free space for now).',
+    'Do NOT repeat standard information the guest already has — no space number, sub-level, garage directions, gate, height limit, check-in times, WiFi or nearby parking. Do NOT promise a specific fix, time or compensation. Never reply SKIP.',
+  ].join('\n');
+}
+
 function buildHistoryBlock(history: ConversationMessage[]): string {
   if (!history.length) return '';
   const lines = history.map((m) => `${m.role === 'guest' ? 'Guest' : 'You (Zuzana)'}: ${m.text}`);
@@ -193,6 +211,7 @@ export async function composeAiReply(input: ComposeInput): Promise<ComposeResult
   const userContent = [
     buildBookingBlock(input),
     buildHistoryBlock(input.history),
+    buildUrgentBlock(input.urgent),
     `# LATEST GUEST MESSAGE\n${input.guestMessage.slice(0, 2000)}\n\nWrite your reply to this message now, IN CZECH (regardless of the guest's language — it is translated before sending). Or reply SKIP if none is needed.`,
   ]
     .filter(Boolean)

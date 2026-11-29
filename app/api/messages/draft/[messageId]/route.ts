@@ -113,8 +113,14 @@ async function removePending(redis: Redis, messageId: string): Promise<void> {
 }
 
 async function appendLog(entry: AutoReplyLogEntry): Promise<void> {
+  // The log reads back oldest-first (Postgres orders by decided_at), so append
+  // and keep the LAST N. Prepending + slice(0, N) used to drop the newest row
+  // on every approve/dismiss once the log hit the cap — that's how the queued
+  // drafts for BH-96392979's urgent "space 16 is taken" messages vanished.
   const log = await readAllAutoReplyLog<AutoReplyLogEntry>();
-  const next = [entry, ...log].slice(0, LOG_MAX_ENTRIES);
+  const next = [...log, entry]
+    .sort((a, b) => String(a.decidedAt ?? '').localeCompare(String(b.decidedAt ?? '')))
+    .slice(-LOG_MAX_ENTRIES);
   await writeAllAutoReplyLog(next);
 }
 
