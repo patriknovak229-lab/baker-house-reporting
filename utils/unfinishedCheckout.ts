@@ -28,3 +28,43 @@ export function isUnfinishedCheckout(
   const age = now - new Date(b.bookingTime).getTime();
   return age >= 0 && age <= windowMs;
 }
+
+/**
+ * How long a parked unpaid checkout waits before we decide it was abandoned.
+ *
+ * Beds24 writes the booking as "cancelled, no cancelTime" the moment the guest
+ * reaches the Stripe step and flips it to new/confirmed only once the payment
+ * lands. BH-96978615 (2026-11-30, Google Ads test) was written 14:05:06 and
+ * paid 14:06:08, but the "Booking not completed" alert had already gone out in
+ * between. So the alert waits this long and re-reads the booking first.
+ */
+export const UNFINISHED_CHECKOUT_GRACE_MS = 15 * 60 * 1000;
+
+/** Give up on a parked checkout we still can't resolve after this long. */
+export const UNFINISHED_CHECKOUT_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+
+export type UnfinishedCheckoutVerdict = "wait" | "alert" | "drop";
+
+/**
+ * Decide what to do with a parked checkout, given its CURRENT Beds24 state.
+ * `b` is undefined when Beds24 no longer returns the booking.
+ * - drop:  the guest paid (status moved on, or a payment line exists), it turned
+ *          into a real cancellation (cancelTime set), it vanished, or it is too old.
+ * - wait:  still unpaid but inside the grace period.
+ * - alert: still unpaid after the grace period — the guest really left.
+ */
+export function unfinishedCheckoutVerdict(
+  b:
+    | { status?: string; cancelTime?: string | null; bookingTime?: string | null; paymentsReceived?: number }
+    | undefined,
+  parkedBookingTimeMs: number,
+  now: number,
+): UnfinishedCheckoutVerdict {
+  const age = now - parkedBookingTimeMs;
+  if (!b) return age > UNFINISHED_CHECKOUT_MAX_AGE_MS ? "drop" : "wait";
+  if (b.status !== "cancelled" && b.status !== "canceled") return "drop";
+  if (b.cancelTime) return "drop";
+  if ((b.paymentsReceived ?? 0) > 0) return "drop";
+  if (age > UNFINISHED_CHECKOUT_MAX_AGE_MS) return "drop";
+  return age >= UNFINISHED_CHECKOUT_GRACE_MS ? "alert" : "wait";
+}

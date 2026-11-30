@@ -41,7 +41,11 @@ import { readAllReservationOverrides, writeAllReservationOverrides } from '@/uti
 import type { Reservation, Issue, Room, InvoiceData, InvoiceModification, ParkingUse } from '@/types/reservation';
 import type { InvoiceRequest } from '@/types/invoiceRequest';
 import { getAccessToken } from '@/utils/beds24Auth';
-import { isUnfinishedCheckout } from '@/utils/unfinishedCheckout';
+import {
+  isUnfinishedCheckout,
+  unfinishedCheckoutVerdict,
+  UNFINISHED_CHECKOUT_GRACE_MS,
+} from '@/utils/unfinishedCheckout';
 import { beds24MessagesSent, sendBeds24Message } from '@/utils/beds24Messages';
 import { failedMessageAction } from '@/utils/autoReplyRetry';
 import { appendMessageIssue, buildMessageIssue } from '@/utils/messageIssue';
@@ -246,6 +250,9 @@ const ROOM_LABEL_MAP: Record<string, string> = {
 
 const NEW_BOOKING_WINDOW_MS = 30 * 60 * 1000;       // 30 min — anything older is a modification
 const NOTIFIED_TTL_SECONDS = 2 * 60 * 60;            // 2 h — Redis dedupe TTL for new-booking Telegram
+/** Sorted set of unpaid Beds24 booking-page checkouts waiting for their grace
+ *  period (member = booking id, score = bookingTime ms). See sweepUnfinishedCheckouts. */
+const UNFINISHED_CHECKOUTS_KEY = 'baker:unfinished-checkouts';
 
 /** Minimal Beds24 Inventory Webhook payload. Documented under
  *  Settings → Marketplace → Webhooks: `{"roomId":"X","propId":"X","ownerId":"X","action":"SYNC_ROOM"}`.
@@ -380,6 +387,13 @@ export async function POST(req: NextRequest) {
       await pollAndNotifyCancellations(redis);
     } catch (err) {
       console.error('[beds24 webhook] cancellation poll failed:', err);
+    }
+    // Unpaid checkouts parked by the poll above get their verdict here once the
+    // grace period is over (alert if still unpaid, drop silently if paid).
+    try {
+      await sweepUnfinishedCheckouts(redis);
+    } catch (err) {
+      console.error('[beds24 webhook] unfinished-checkout sweep failed:', err);
     }
   });
 
@@ -3005,6 +3019,9 @@ async function maybeNotifyCancellation(
   booking: CachedBooking,
   overrides: Record<string, { nonArrival?: unknown }>,
   redis: Redis | null,
+  /** Set by sweepUnfinishedCheckouts: the grace period is over and the booking
+   *  is still unpaid, so send the "Booking not completed" alert now. */
+  abandonedAfterGrace = false,
 ): Promise<void> {
   if (booking.status !== 'cancelled' && booking.status !== 'canceled') return;
 
@@ -3029,6 +3046,25 @@ async function maybeNotifyCancellation(
   // Pay later cancelled it for non-payment (utils/webPayments) — the technical
   // chat already has its own message; it is not a guest cancellation.
   if (booking.subStatus === 'nonPayment') return;
+
+  // Booking-page checkout the guest never paid for — not a cancellation of a
+  // live booking, so say what actually happened (see isUnfinishedCheckout).
+  const unfinished =
+    abandonedAfterGrace || isUnfinishedCheckout(booking, Date.now(), NEW_BOOKING_WINDOW_MS);
+
+  // Beds24 writes this shape while the guest is STILL on the Stripe step, so an
+  // alert now would be premature (BH-96978615 paid 62 s later). Park it; the
+  // sweep re-reads it after the grace period. No dedupe key yet, so a later
+  // real cancellation of the same booking still alerts normally.
+  if (unfinished && !abandonedAfterGrace) {
+    if (redis && booking.bookingTime) {
+      await redis.zadd(UNFINISHED_CHECKOUTS_KEY, {
+        score: new Date(booking.bookingTime).getTime(),
+        member: bookingId,
+      });
+    }
+    return;
+  }
 
   // Dedupe: one Telegram per cancelled booking. Set BEFORE sending so parallel
   // webhook fires can't race (same rationale as the new-booking path).
@@ -3057,10 +3093,6 @@ async function maybeNotifyCancellation(
     ? `${Number(booking.price).toLocaleString('cs-CZ')} Kč`
     : '—';
 
-  // Booking-page checkout the guest never paid for — not a cancellation of a
-  // live booking, so say what actually happened (see isUnfinishedCheckout).
-  const unfinished = isUnfinishedCheckout(booking, Date.now(), NEW_BOOKING_WINDOW_MS);
-
   const text = [
     unfinished
       ? `💳 <b>Booking not completed — ${room}</b>`
@@ -3076,6 +3108,70 @@ async function maybeNotifyCancellation(
   ].join('\n');
 
   await sendTelegram(text);
+}
+
+/**
+ * Resolve parked unpaid checkouts whose grace period is over: one Beds24 read
+ * for all of them, then alert / drop per unfinishedCheckoutVerdict. Costs
+ * nothing (no Beds24 call) while nothing is due.
+ */
+async function sweepUnfinishedCheckouts(redis: Redis | null): Promise<void> {
+  if (!redis) return;
+  const now = Date.now();
+  const due = (await redis.zrange(UNFINISHED_CHECKOUTS_KEY, 0, now - UNFINISHED_CHECKOUT_GRACE_MS, {
+    byScore: true,
+    withScores: true,
+  })) as (string | number)[];
+  if (due.length === 0) return;
+
+  const parked: { id: string; bookingTimeMs: number }[] = [];
+  for (let i = 0; i + 1 < due.length; i += 2) {
+    parked.push({ id: String(due[i]), bookingTimeMs: Number(due[i + 1]) });
+  }
+
+  const token = await getAccessToken();
+  const params = new URLSearchParams();
+  for (const p of parked) params.append('id', p.id);
+  // Default responses omit cancelled bookings — ask for every status we judge.
+  for (const st of ['cancelled', 'new', 'confirmed', 'request']) params.append('status', st);
+  params.set('includeInvoiceItems', 'true');
+  const res = await fetch(`${BEDS24_API_BASE}/bookings?${params}`, {
+    headers: { token },
+    cache: 'no-store',
+  });
+  if (!res.ok) {
+    const text = await res.text().catch(() => '');
+    console.error(`[unfinished-checkout sweep] Beds24 ${res.status}: ${text.slice(0, 200)}`);
+    return; // keep everything parked; the next pass retries
+  }
+  const json = await res.json();
+  const rows: (CachedBooking & { invoiceItems?: { type?: string; amount?: number }[] })[] =
+    Array.isArray(json) ? json : (json.data ?? []);
+  const byId = new Map(rows.map((b) => [String(b.id), b]));
+
+  let overrides: Record<string, { nonArrival?: unknown }> = {};
+  try {
+    overrides = await readAllReservationOverrides<{ nonArrival?: unknown }>();
+  } catch (err) {
+    console.error('[unfinished-checkout sweep] overrides read failed:', err);
+  }
+
+  for (const p of parked) {
+    const b = byId.get(p.id);
+    const paymentsReceived = (b?.invoiceItems ?? [])
+      .filter((i) => i.type === 'payment')
+      .reduce((sum, i) => sum + Number(i.amount ?? 0), 0);
+    const verdict = unfinishedCheckoutVerdict(b && { ...b, paymentsReceived }, p.bookingTimeMs, now);
+    if (verdict === 'wait') continue;
+    await redis.zrem(UNFINISHED_CHECKOUTS_KEY, p.id);
+    if (verdict === 'alert' && b) {
+      try {
+        await maybeNotifyCancellation(b, overrides, redis, true);
+      } catch (err) {
+        console.error(`[unfinished-checkout sweep] notify failed for booking ${p.id}:`, err);
+      }
+    }
+  }
 }
 
 async function sendTelegram(message: string): Promise<void> {
