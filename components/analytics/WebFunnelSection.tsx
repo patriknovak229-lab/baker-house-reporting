@@ -53,6 +53,7 @@ import {
   Tile,
   TOOLTIP_STYLE,
 } from './kit';
+import GoogleLandingCard from './GoogleLandingCard';
 
 const PROD_PREFIX = 'bh:funnel';
 
@@ -149,6 +150,8 @@ export default function WebFunnelSection({
   return (
     <>
       <SourceBanner data={data} onReload={onReload} copyNote={copyNote} />
+
+      <GoogleLandingCard data={data.google} />
 
       {!hasCounts ? (
         <Card title="No first-party counts yet">

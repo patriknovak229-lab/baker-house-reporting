@@ -1557,6 +1557,8 @@ export interface WebTrafficRow {
 export interface WebFunnelResponse {
   /** Every figure here is dated by when it HAPPENED on the site, not by stay date. */
   basis: 'event';
+  /** Google Hotels visitors on the Beds24 booking page (utils/googleLanding.ts). */
+  google?: import('@/utils/googleLanding').GoogleLandingResponse;
   from: string;
   to: string;
   todayIso: string;

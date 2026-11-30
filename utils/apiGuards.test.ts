@@ -12,6 +12,7 @@ const PUBLIC_ROUTES: Record<string, string> = {
   'auth/[...nextauth]': 'Auth.js sign-in endpoints',
   'accounting/connect-gmail/callback': 'Google OAuth redirect; checked against the CSRF state set by the admin-only start route',
   'public/occupancy/[token]': 'PII-free share snapshot, unguessable token',
+  'public/google-landing': 'anonymous Beds24-page beacon; beds24.com Origin only, write-only counters, always 204',
   'pricing/ingest': 'Mac parity runner; PRICING_INGEST_SECRET header',
   'stripe/webhook': 'Stripe signature (STRIPE_WEBHOOK_SECRET)',
   'vouchers/validate': 'rental-site checkout (public; guessing limit still open)',

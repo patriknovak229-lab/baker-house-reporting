@@ -10,6 +10,7 @@
  */
 import { NextResponse } from 'next/server';
 import { readWebFunnel } from '@/data-access/analytics/webFunnel';
+import { readGoogleLanding } from '@/data-access/analytics/googleLanding';
 import { analyticsError, parseAnalyticsRequest } from '../scope';
 
 export const dynamic = 'force-dynamic';
@@ -19,7 +20,16 @@ export async function GET(request: Request) {
   const parsed = await parseAnalyticsRequest(request);
   if ('error' in parsed) return parsed.error;
   try {
-    return NextResponse.json(await readWebFunnel(parsed.scope.from, parsed.scope.to, parsed.todayIso));
+    const { from, to } = parsed.scope;
+    const [funnel, google] = await Promise.all([
+      readWebFunnel(from, to, parsed.todayIso),
+      // Own try: a Redis hiccup must not take the whole web-funnel tab down.
+      readGoogleLanding(from, to, parsed.todayIso).catch((err) => {
+        console.error('[web-funnel] google landing read failed:', err);
+        return undefined;
+      }),
+    ]);
+    return NextResponse.json({ ...funnel, google });
   } catch (err) {
     return analyticsError(err);
   }
