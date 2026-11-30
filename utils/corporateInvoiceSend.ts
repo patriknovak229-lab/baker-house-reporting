@@ -1,15 +1,21 @@
 /**
  * SERVER ONLY. The corporate invoice as a document and an email: HTML/PDF
- * rendering, sending to the company's invoice address, and the 09:00 cron step
- * that issues + emails the scheduled ones.
+ * rendering, sending to the company's invoice address, filing the PDF in
+ * Drive, and the cron step (09:00 UTC = 10:00 Prague) that issues + emails
+ * the scheduled ones.
  *
  * Split from utils/corporateInvoiceService.ts because this half reaches
  * headless Chromium (generatePDF): every route importing it must be listed in
  * CHROMIUM_ROUTES (next.config.ts), and utils/pdfTracing.test.ts checks that.
  */
 import QRCodeLib from 'qrcode';
+import { google, type drive_v3 } from 'googleapis';
 import { getAgreementDetail } from '@/data-access/corporate';
-import { getInvoice, listDueScheduledInvoices, updateInvoice } from '@/data-access/corporateInvoices';
+import { getInvoice, listDueScheduledInvoices, listInvoicesByStatus, updateInvoice } from '@/data-access/corporateInvoices';
+import { getRedis } from '@/utils/beds24Reservations';
+import { getOrCreateRevenueFolder, invoiceFileName } from '@/utils/driveInvoice';
+import { getGoogleRefreshToken } from '@/utils/googleSessionToken';
+import { readAllRevenueInvoices } from '@/utils/revenueInvoicesStore';
 import { generatePDF } from '@/utils/pdfGenerate';
 import { sendMailWithRetry } from '@/utils/invoiceSend';
 import { escapeHtml, invoiceAlertChatId, sendTechnicalAlert, sendTelegram } from '@/utils/telegram';
@@ -22,6 +28,8 @@ import {
   issueInvoice,
   loadReservationsByNumber,
   previewInvoice,
+  revenueIdFor,
+  upsertRevenueRecord,
 } from '@/utils/corporateInvoiceService';
 import { formatStayDate } from '@/utils/corporateShared';
 import { offerDate } from '@/utils/corporateOfferHtml';
@@ -118,7 +126,7 @@ function emailText(inv: CorporateInvoice): string {
 export async function sendInvoice(
   invoiceId: string,
   opts: { to?: string | null } = {},
-): Promise<{ invoice: CorporateInvoice; outcome: 'sent' | 'deferred'; deferral?: string }> {
+): Promise<{ invoice: CorporateInvoice; outcome: 'sent' | 'deferred'; deferral?: string; pdf: Buffer }> {
   const inv = await getInvoice(invoiceId);
   if (!inv) throw new InvoiceError('Invoice not found', 404);
   if (!inv.invoiceNumber || !inv.billTo || inv.status === 'scheduled') throw new InvoiceError('Issue the invoice before sending it');
@@ -143,12 +151,124 @@ export async function sendInvoice(
       sendCount: inv.sendCount + 1,
       error: result.outcome === 'deferred' ? `Mail server deferred the acknowledgement (likely delivered): ${result.deferral ?? ''}`.slice(0, 500) : null,
     });
-    return { invoice: updated ?? inv, outcome: result.outcome, deferral: result.deferral };
+    return { invoice: updated ?? inv, outcome: result.outcome, deferral: result.deferral, pdf };
   } catch (err) {
     const reason = err instanceof Error ? err.message : String(err);
     await updateInvoice(inv.id, { error: `Send failed: ${reason}`.slice(0, 500) }).catch(() => {});
     throw new InvoiceError(`Send failed: ${reason}`, 502);
   }
+}
+
+// ─── Filing the PDF in Drive ─────────────────────────────────────────────────
+
+/**
+ * Drive as the signed-in operator. Uploads run on their Google token, read
+ * from the session cookie — so only a browser request can file. The cron has
+ * no session: invoices it issues are filed by the next Corporate tab visit
+ * (filePendingInvoicesToDrive).
+ */
+async function sessionDrive(): Promise<drive_v3.Drive> {
+  const refreshToken = await getGoogleRefreshToken();
+  if (!refreshToken) throw new InvoiceError('No Google sign-in token — sign out and back in to file invoices to Drive', 401);
+  const oauth2 = new google.auth.OAuth2(process.env.AUTH_GOOGLE_ID, process.env.AUTH_GOOGLE_SECRET);
+  oauth2.setCredentials({ refresh_token: refreshToken });
+  const { token } = await oauth2.getAccessToken();
+  if (!token) throw new InvoiceError('Could not refresh the Google token — sign out and back in', 401);
+  oauth2.setCredentials({ access_token: token });
+  return google.drive({ version: 'v3', auth: oauth2 });
+}
+
+export type DriveFiling =
+  | { outcome: 'filed'; url: string; fileName: string }
+  | { outcome: 'already'; url: string }
+  | { outcome: 'busy' };
+
+const DRIVE_LOCK_TTL_S = 120;
+const driveLink = (fileId: string, url?: string | null) => url || `https://drive.google.com/file/d/${fileId}/view`;
+
+/**
+ * File an issued invoice's PDF to "Baker House - Příjmy" (next to the guest
+ * invoices) and record it on the invoice's revenue record — which is what
+ * Statements → invoice folder copies for the accountant.
+ *
+ * Idempotent: an invoice already filed is left alone. A short Redis lock keeps
+ * two tabs (or the panel and the Corporate-tab catch-up) from uploading the
+ * same invoice twice; the "already filed?" check runs inside it. `pdf` reuses
+ * the PDF just rendered for the email; `drive` reuses a client across a batch.
+ */
+export async function fileInvoiceToDrive(
+  invoiceId: string,
+  opts: { pdf?: Buffer; drive?: drive_v3.Drive } = {},
+): Promise<DriveFiling> {
+  const redis = getRedis();
+  if (!redis) throw new InvoiceError('Redis is not configured', 500);
+  const lockKey = `baker:corporate-invoice-drive-lock:${invoiceId}`;
+  if ((await redis.set(lockKey, '1', { nx: true, ex: DRIVE_LOCK_TTL_S })) !== 'OK') return { outcome: 'busy' };
+  try {
+    const inv = await getInvoice(invoiceId);
+    if (!inv) throw new InvoiceError('Invoice not found', 404);
+    if (!inv.invoiceNumber || !inv.billTo || inv.status === 'scheduled') throw new InvoiceError('Issue the invoice before filing it');
+    if (inv.status === 'void') throw new InvoiceError('This invoice is void');
+
+    const record = (await readAllRevenueInvoices()).find((r) => r.id === revenueIdFor(inv.id));
+    if (record?.driveFileId) return { outcome: 'already', url: driveLink(record.driveFileId, record.driveUrl) };
+
+    const drive = opts.drive ?? (await sessionDrive());
+    const pdf = opts.pdf ?? (await renderInvoicePdf(inv));
+    const folderId = await getOrCreateRevenueFolder(drive, redis);
+    const name = invoiceFileName(inv.issueDate, inv.billTo.companyName, inv.invoiceNumber, inv.amountCzk ?? 0);
+    const { Readable } = await import('stream');
+    const res = await drive.files.create({
+      requestBody: { name, parents: [folderId], mimeType: 'application/pdf' },
+      media: { mimeType: 'application/pdf', body: Readable.from(pdf) },
+      fields: 'id,name,webViewLink',
+    });
+    const fileId = res.data.id;
+    if (!fileId) throw new InvoiceError('Drive did not return a file id', 502);
+    const file = { fileId, fileName: res.data.name ?? name, url: driveLink(fileId, res.data.webViewLink) };
+    await upsertRevenueRecord(inv, file);
+    return { outcome: 'filed', url: file.url, fileName: file.fileName };
+  } finally {
+    await redis.del(lockKey).catch(() => {});
+  }
+}
+
+/** After issuing/sending from the browser: file the PDF, report a problem, never throw. */
+export async function tryFileInvoiceToDrive(invoiceId: string, pdf?: Buffer): Promise<string | null> {
+  try {
+    await fileInvoiceToDrive(invoiceId, { pdf });
+    return null;
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : String(err);
+    console.error(`[corporate-invoice] Drive filing for ${invoiceId} failed:`, reason);
+    return reason;
+  }
+}
+
+/**
+ * Catch-up: file every issued/sent/paid invoice that has no PDF in Drive yet,
+ * at most `max` per call (each one renders a PDF in headless Chromium). The
+ * Corporate tab calls this on load, so cron-issued invoices are filed the next
+ * time someone opens it.
+ */
+export async function filePendingInvoicesToDrive(max = 3): Promise<{ filed: string[]; pending: number; errors: string[] }> {
+  const [invoices, revenue] = await Promise.all([listInvoicesByStatus(['issued', 'sent', 'paid']), readAllRevenueInvoices()]);
+  const filedIds = new Set(revenue.filter((r) => r.driveFileId).map((r) => r.id));
+  const todo = invoices.filter((i) => i.invoiceNumber && !filedIds.has(revenueIdFor(i.id)));
+  if (todo.length === 0) return { filed: [], pending: 0, errors: [] };
+
+  const drive = await sessionDrive();
+  const filed: string[] = [];
+  const errors: string[] = [];
+  for (const inv of todo.slice(0, max)) {
+    try {
+      const r = await fileInvoiceToDrive(inv.id, { drive });
+      if (r.outcome === 'filed') filed.push(inv.invoiceNumber!);
+    } catch (err) {
+      errors.push(`${inv.invoiceNumber}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+  return { filed, pending: todo.length - filed.length, errors };
 }
 
 // ─── Cron step (called from /api/cron/send-due-invoices) ────────────────────

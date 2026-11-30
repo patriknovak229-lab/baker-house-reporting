@@ -63,6 +63,35 @@ export async function getOrCreateInvoiceFolder(drive: drive_v3.Drive, redis: Red
   return id;
 }
 
+// Issued (revenue) invoices — guest and corporate — go to "Baker House - Příjmy",
+// found by name in the signed-in user's Drive (or created there), id cached.
+const REVENUE_FOLDER_NAME = 'Baker House - Příjmy';
+const REVENUE_FOLDER_CACHE_KEY = 'baker:drive-revenue-folder-id';
+
+export async function getOrCreateRevenueFolder(drive: drive_v3.Drive, redis: Redis): Promise<string> {
+  const cached = await redis.get<string>(REVENUE_FOLDER_CACHE_KEY);
+  if (cached) return cached;
+
+  const search = await drive.files.list({
+    q: `name='${REVENUE_FOLDER_NAME}' and mimeType='application/vnd.google-apps.folder' and trashed=false`,
+    fields: 'files(id)',
+    spaces: 'drive',
+  });
+  if (search.data.files?.length) {
+    const id = search.data.files[0].id!;
+    await redis.set(REVENUE_FOLDER_CACHE_KEY, id);
+    return id;
+  }
+
+  const folder = await drive.files.create({
+    requestBody: { name: REVENUE_FOLDER_NAME, mimeType: 'application/vnd.google-apps.folder' },
+    fields: 'id',
+  });
+  const id = folder.data.id!;
+  await redis.set(REVENUE_FOLDER_CACHE_KEY, id);
+  return id;
+}
+
 export interface InvoiceDriveMeta {
   supplierName: string;
   invoiceNumber: string;

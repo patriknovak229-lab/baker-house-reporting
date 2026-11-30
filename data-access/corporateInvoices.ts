@@ -86,6 +86,19 @@ export async function listInvoicesByStatus(statuses: CorporateInvoiceStatus[]): 
   return rows.map(invoiceRowToDto);
 }
 
+/**
+ * Every PAID invoice's lines, for the bookings sync to work out each corporate
+ * booking's paid-to-date (utils/corporateInvoice.ts paidByReservation). Only
+ * the two columns it needs — this runs on every bookings load.
+ */
+export async function listPaidInvoiceLines(): Promise<Pick<CorporateInvoice, 'status' | 'lines'>[]> {
+  const rows = await db
+    .select({ status: corporateInvoices.status, lines: corporateInvoices.lines })
+    .from(corporateInvoices)
+    .where(eq(corporateInvoices.status, 'paid'));
+  return rows.map((r) => ({ status: r.status, lines: r.lines ?? null }));
+}
+
 /** Scheduled invoices whose issue date has come. */
 export async function listDueScheduledInvoices(today: string): Promise<CorporateInvoice[]> {
   const rows = await db

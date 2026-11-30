@@ -33,9 +33,7 @@ import {
 import type { InvoiceModification, InvoiceSplit, Reservation } from '@/types/reservation';
 import type { RevenueInvoice } from '@/types/revenueInvoice';
 import { readAllRevenueInvoices, writeAllRevenueInvoices } from '@/utils/revenueInvoicesStore';
-
-const FOLDER_CACHE_KEY = 'baker:drive-revenue-folder-id';
-const FOLDER_NAME      = 'Baker House - Příjmy';
+import { getOrCreateRevenueFolder } from '@/utils/driveInvoice';
 
 const redis = new Redis({
   url: process.env.UPSTASH_REDIS_REST_URL!,
@@ -48,30 +46,6 @@ function safe(str: string): string {
 
 function buildSPDString(iban: string, amountCZK: number, vs: string): string {
   return `SPD*1.0*ACC:${iban}*AM:${amountCZK.toFixed(2)}*CC:CZK*VS:${vs}*MSG:Baker House Apartments`;
-}
-
-async function getOrCreateFolder(drive: ReturnType<typeof google.drive>): Promise<string> {
-  const cached = await redis.get<string>(FOLDER_CACHE_KEY);
-  if (cached) return cached;
-
-  const search = await drive.files.list({
-    q: `name='${FOLDER_NAME}' and mimeType='application/vnd.google-apps.folder' and trashed=false`,
-    fields: 'files(id)',
-    spaces: 'drive',
-  });
-  if (search.data.files?.length) {
-    const id = search.data.files[0].id!;
-    await redis.set(FOLDER_CACHE_KEY, id);
-    return id;
-  }
-
-  const folder = await drive.files.create({
-    requestBody: { name: FOLDER_NAME, mimeType: 'application/vnd.google-apps.folder' },
-    fields: 'id',
-  });
-  const id = folder.data.id!;
-  await redis.set(FOLDER_CACHE_KEY, id);
-  return id;
 }
 
 export async function POST(request: Request) {
@@ -130,7 +104,7 @@ export async function POST(request: Request) {
   oauth2.setCredentials({ access_token: freshToken });
 
   const drive    = google.drive({ version: 'v3', auth: oauth2 });
-  const folderId = await getOrCreateFolder(drive);
+  const folderId = await getOrCreateRevenueFolder(drive, redis);
 
   const guestName  = `${reservation.firstName}_${reservation.lastName}`;
   const today      = new Date().toISOString().slice(0, 10);

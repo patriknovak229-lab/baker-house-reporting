@@ -5854,6 +5854,11 @@ export default function ReservationDrawer({
                     Outstanding balance: {formatCurrency(reservation.price - reservation.amountPaid)}
                   </p>
                 )}
+                {reservation.corporateAgreementId && (
+                  <p className="text-[11px] text-gray-500">
+                    Amount paid = this booking&apos;s lines on the company&apos;s paid invoices (Corporate → Invoices).
+                  </p>
+                )}
               </div>
             )}
 

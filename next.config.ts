@@ -32,6 +32,7 @@ export const CHROMIUM_ROUTES = [
   "/api/corporate/invoices",
   "/api/corporate/invoices/action",
   "/api/corporate/invoices/document",
+  "/api/corporate/invoices/drive",
   "/api/vat/pdf",
 ];
 

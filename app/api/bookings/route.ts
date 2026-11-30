@@ -34,6 +34,8 @@ import { MOVE_CLEANINGS_KEY, buildMoveCleaningsMap } from "@/utils/moveCleanings
 import { attachRoomSegments, occupancySpans } from "@/utils/roomSegments";
 import { listMidStayMoveHistory } from "@/data-access/roomMoves";
 import { getAgreementCompanyNames } from "@/data-access/corporate";
+import { listPaidInvoiceLines } from "@/data-access/corporateInvoices";
+import { corporatePaymentState, paidByReservation } from "@/utils/corporateInvoice";
 import { bookingsMirrorWriteEnabled, publishBookingsMirror } from "@/utils/bookingsMirror";
 
 // Synced guest reviews (Booking.com / Airbnb) cache, keyed by booking channel
@@ -634,6 +636,24 @@ export async function GET(req: NextRequest) {
         const name = r.corporateAgreementId ? companies.get(r.corporateAgreementId) : undefined;
         if (name) r.corporateCompanyName = name;
       }
+    }
+
+    // Corporate stays are paid on invoice, in tranches, and nobody records that
+    // in Beds24 — so their paid-to-date comes from the lines of PAID corporate
+    // invoices (Paid / Partially Paid + amount). Matched by reservation number,
+    // not agreement, so a booking whose [CORPORATE] marker was edited away in
+    // Beds24 still counts. A manual payment-status override still wins in the
+    // UI. A failed read leaves Beds24's status as it was.
+    const paidByBooking = await listPaidInvoiceLines()
+      .then(paidByReservation)
+      .catch((err) => {
+        console.error("[bookings] corporate invoice payments read failed:", err);
+        return new Map<string, number>();
+      });
+    for (const r of withNonArrival) {
+      const paid = paidByBooking.get(r.reservationNumber);
+      if (!paid) continue;
+      Object.assign(r, corporatePaymentState(r.price, paid, { paymentStatus: r.paymentStatus, amountPaid: r.amountPaid }));
     }
 
     // Publish effective rate types for the cleaning app (rate-based perks).

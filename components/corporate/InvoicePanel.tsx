@@ -4,7 +4,9 @@
  * agreement header (shown once the billing details are complete).
  *
  * Top: every invoice of the agreement with its state and actions (preview,
- * PDF, send / resend, mark paid, void; reschedule or cancel while scheduled).
+ * PDF, Drive, send / resend, mark paid, void; reschedule or cancel while
+ * scheduled). Issued PDFs are filed to Drive on issue/send; ones the cron
+ * issued are filed when this panel or the Corporate tab next loads.
  * Below, two ways to make new ones:
  *
  *   Monthly schedule — one invoice per calendar month of the stays. Issue
@@ -41,6 +43,7 @@ import { InvoiceStatusBadge, smallInputCls, inputCls, Field } from './ui';
 import {
   czkExact,
   downloadInvoicePdf,
+  fileMissingInvoicesToDrive,
   invoiceAction,
   invoiceDate,
   listInvoices,
@@ -76,6 +79,22 @@ export default function InvoicePanel({ agreement, canEdit, onClose }: Props) {
     void reload();
   }, [reload]);
 
+  // An issued invoice without its PDF in Drive (issued by the cron) → file it
+  // now and show the links. Shares the Corporate tab's one catch-up run.
+  const missingDrive = canEdit && (invoices ?? []).some((i) => i.invoiceNumber && i.status !== 'void' && i.driveUrl === null);
+  useEffect(() => {
+    if (!missingDrive) return;
+    let live = true;
+    void fileMissingInvoicesToDrive().then(async (r) => {
+      if (!live || !r || r.filed.length === 0) return;
+      setNotice(`Filed to Drive: ${r.filed.join(', ')}.`);
+      await reload();
+    });
+    return () => {
+      live = false;
+    };
+  }, [missingDrive, reload]);
+
   async function run(key: string, fn: () => Promise<void>) {
     setBusy(key);
     setError(null);
@@ -98,6 +117,8 @@ export default function InvoicePanel({ agreement, canEdit, onClose }: Props) {
       if (r.outcome === 'deferred') bits.push('The mail server deferred the acknowledgement — it is most likely delivered; check the Sent folder.');
       if (r.notes?.length) bits.push(...r.notes);
       if (r.revenueError) bits.push(`Revenue record failed (${r.revenueError}) — add it in Accounting → Revenue.`);
+      if (action === 'fileToDrive') bits.push(r.filed ? `${inv.invoiceNumber} filed to Drive.` : `${inv.invoiceNumber} was already in Drive.`);
+      if (r.driveError) bits.push(`Not filed to Drive (${r.driveError}) — press "File to Drive" on its row.`);
       if (bits.length) setNotice(bits.join(' '));
       await reload();
     });
@@ -293,6 +314,27 @@ function InvoiceRow({
               className={`${btn} border-gray-200 text-gray-600 hover:bg-gray-50`}
             >
               {busy === `pdf:${inv.id}` ? '…' : 'PDF'}
+            </button>
+          )}
+          {inv.invoiceNumber && inv.status !== 'void' && inv.driveUrl && (
+            <a
+              href={inv.driveUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              title="The PDF in Drive (Baker House - Příjmy)"
+              className={`${btn} border-gray-200 text-gray-600 hover:bg-gray-50`}
+            >
+              Drive
+            </a>
+          )}
+          {canEdit && inv.invoiceNumber && inv.status !== 'void' && inv.driveUrl === null && (
+            <button
+              onClick={() => void onAct(inv, 'fileToDrive')}
+              disabled={disabled}
+              title="Not in Drive yet — put the PDF in Baker House - Příjmy, where the accountant's statements folder picks it up"
+              className={`${btn} border-amber-300 text-amber-700 hover:bg-amber-50`}
+            >
+              {busy === `fileToDrive:${inv.id}` ? 'Filing…' : 'File to Drive'}
             </button>
           )}
           {canEdit && inv.status === 'scheduled' && !editing && (
@@ -820,6 +862,7 @@ function AdhocForm({
       if (json.outcome === 'deferred') parts.push('The mail server deferred the acknowledgement — most likely delivered.');
       if (json.sendError) parts.push(`Sending failed: ${json.sendError} — use Send on the invoice row.`);
       if (json.revenueError) parts.push(`Revenue record failed (${json.revenueError}).`);
+      if (json.driveError) parts.push(`Not filed to Drive (${json.driveError}) — press "File to Drive" on its row.`);
       await onDone(parts.join(' '));
     } catch (e) {
       setError((e as Error).message);

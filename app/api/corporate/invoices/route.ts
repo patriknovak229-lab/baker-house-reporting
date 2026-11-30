@@ -2,7 +2,7 @@
  * Corporate invoices of one agreement.
  *
  *   GET  ?agreementId=CA-…  → { invoices } (paid state synced from Accounting's
- *                             bank match first).
+ *                             bank match first; each with its Drive link).
  *   POST                    → create. Two shapes:
  *
  *     Monthly schedule — one scheduled invoice per month, issued + emailed by
@@ -43,8 +43,9 @@ import {
   overlappingInvoice,
   parseDueRule,
 } from '@/utils/corporateInvoice';
-import { InvoiceError, issueInvoice, syncPaidFromBank } from '@/utils/corporateInvoiceService';
-import { sendInvoice } from '@/utils/corporateInvoiceSend';
+import { InvoiceError, attachDriveLinks, issueInvoice, syncPaidFromBank } from '@/utils/corporateInvoiceService';
+import { sendInvoice, tryFileInvoiceToDrive } from '@/utils/corporateInvoiceSend';
+import { readAllRevenueInvoices } from '@/utils/revenueInvoicesStore';
 import { isYmd } from '@/utils/corporateSchedule';
 import { optStr } from '@/utils/corporateInput';
 import { formatStayDate } from '@/utils/corporateShared';
@@ -59,8 +60,13 @@ export async function GET(req: NextRequest) {
   if ('error' in guard) return guard.error;
   const agreementId = req.nextUrl.searchParams.get('agreementId');
   if (!agreementId) return NextResponse.json({ error: 'agreementId is required' }, { status: 400 });
-  const invoices = await syncPaidFromBank(await listInvoicesForAgreement(agreementId));
-  return NextResponse.json({ invoices });
+  // One read of the revenue records serves both the bank-paid sync and the Drive links.
+  const revenue = await readAllRevenueInvoices().catch((err) => {
+    console.error('[corporate-invoice] revenue read failed:', err);
+    return null;
+  });
+  const invoices = await syncPaidFromBank(await listInvoicesForAgreement(agreementId), revenue ?? undefined);
+  return NextResponse.json({ invoices: revenue ? attachDriveLinks(invoices, revenue) : invoices });
 }
 
 const bad = (error: string, status = 400) => NextResponse.json({ error }, { status });
@@ -145,13 +151,17 @@ export async function POST(req: NextRequest) {
     }
     let sendError: string | null = null;
     let outcome: 'sent' | 'deferred' | null = null;
+    let pdf: Buffer | undefined;
     if (delivery === 'send') {
       try {
-        outcome = (await sendInvoice(id)).outcome;
+        const sent = await sendInvoice(id);
+        outcome = sent.outcome;
+        pdf = sent.pdf;
       } catch (err) {
         sendError = err instanceof Error ? err.message : String(err);
       }
     }
+    const driveError = await tryFileInvoiceToDrive(id, pdf);
     return NextResponse.json({
       invoices: await listInvoicesForAgreement(agreementId),
       issued: issued.invoice.invoiceNumber,
@@ -159,6 +169,7 @@ export async function POST(req: NextRequest) {
       revenueError: issued.revenueError,
       outcome,
       sendError,
+      driveError,
     });
   }
 

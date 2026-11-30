@@ -10,15 +10,19 @@
  *   markPaid    { paidAt? (default today) }
  *   unmarkPaid  paid → sent (or issued if it was never emailed)
  *   snooze      hide the Transactions payment check for { days } (1–30)
+ *   fileToDrive issued/sent/paid: put the PDF in Drive ("Baker House - Příjmy")
  *
- * In CHROMIUM_ROUTES (next.config.ts): "send" renders the PDF.
+ * "issue" and "send" also file the PDF in Drive (best effort — a failure comes
+ * back as `driveError`, the invoice itself is fine).
+ *
+ * In CHROMIUM_ROUTES (next.config.ts): "send" and the Drive filing render the PDF.
  * Auth: corporate change.
  */
 import { NextRequest, NextResponse } from 'next/server';
 import { requireAccess } from '@/utils/authGuard';
 import { deleteScheduledInvoice, getInvoice, updateInvoice } from '@/data-access/corporateInvoices';
 import { InvoiceError, issueInvoice, voidInvoice } from '@/utils/corporateInvoiceService';
-import { sendInvoice } from '@/utils/corporateInvoiceSend';
+import { fileInvoiceToDrive, sendInvoice, tryFileInvoiceToDrive } from '@/utils/corporateInvoiceSend';
 import { addDays, isYmd } from '@/utils/corporateSchedule';
 import { optNum, optStr } from '@/utils/corporateInput';
 import { pragueToday } from '@/utils/periodUtils';
@@ -47,7 +51,8 @@ export async function POST(req: NextRequest) {
     switch (body.action) {
       case 'issue': {
         const issued = await issueInvoice(id, { today });
-        return NextResponse.json({ invoice: issued.invoice, notes: issued.preview.notes, revenueError: issued.revenueError });
+        const driveError = await tryFileInvoiceToDrive(id);
+        return NextResponse.json({ invoice: issued.invoice, notes: issued.preview.notes, revenueError: issued.revenueError, driveError });
       }
       case 'send': {
         let notes: string[] = [];
@@ -58,7 +63,13 @@ export async function POST(req: NextRequest) {
           revenueError = issued.revenueError;
         }
         const sent = await sendInvoice(id, { to: optStr(body.to, 200) });
-        return NextResponse.json({ invoice: sent.invoice, outcome: sent.outcome, notes, revenueError });
+        const driveError = await tryFileInvoiceToDrive(id, sent.pdf);
+        return NextResponse.json({ invoice: sent.invoice, outcome: sent.outcome, notes, revenueError, driveError });
+      }
+      case 'fileToDrive': {
+        const filed = await fileInvoiceToDrive(id);
+        if (filed.outcome === 'busy') return bad('This invoice is being filed to Drive right now — reload in a moment', 409);
+        return NextResponse.json({ invoice: inv, driveUrl: filed.url, filed: filed.outcome === 'filed' });
       }
       case 'reschedule': {
         if (inv.status !== 'scheduled') return bad('Only a scheduled invoice can be rescheduled — the dates of an issued one are printed on it');

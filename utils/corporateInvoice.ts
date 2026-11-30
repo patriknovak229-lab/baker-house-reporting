@@ -12,7 +12,7 @@
  *
  * Both kinds go through the same line builder, so a stay that crosses a month
  * end is split the same way whichever invoices end up covering it: the stay's
- * price is spread over its nights in WHOLE CROWNS (largest remainder, so the
+ * price is spread over its nights in WHOLE CROWNS (cumulative rounding, so the
  * nights always sum back to the stay price exactly) and an invoice takes the
  * nights inside its range. Two invoices over adjacent ranges therefore always
  * add up to the stays, to the crown.
@@ -22,6 +22,7 @@
  */
 import { addDays, isYmd, nightsBetween } from './corporateSchedule';
 import type { StayStatus } from './corporateShared';
+import type { PaymentStatus } from '@/types/reservation';
 
 // ─── Enumerations ────────────────────────────────────────────────────────────
 
@@ -149,6 +150,11 @@ export interface CorporateInvoice {
   createdBy: string;
   createdAt: string;
   updatedAt: string;
+  /**
+   * The issued PDF in Drive ("Baker House - Příjmy"), read from the invoice's
+   * revenue record. Only the list API attaches it; undefined elsewhere.
+   */
+  driveUrl?: string | null;
 }
 
 /** A stay as the line builder needs it — from our stay row, or overlaid with Beds24. */
@@ -433,6 +439,47 @@ export function needsPaymentCheck(
 
 export function daysPastDue(dueDate: string, today: string): number {
   return Math.max(0, nightsBetween(dueDate, today));
+}
+
+// ─── Booking payment state ───────────────────────────────────────────────────
+
+/**
+ * CZK each booking has been paid so far through corporate invoices: the sum of
+ * its lines on every PAID invoice, by reservation number. A company pays a
+ * long stay in monthly tranches, and each invoice line says which booking and
+ * how much, so this is the booking's paid-to-date without anything written to
+ * Beds24. Lines without a reservation number (a stay not booked yet) are skipped.
+ */
+export function paidByReservation(invoices: Pick<CorporateInvoice, 'status' | 'lines'>[]): Map<string, number> {
+  const paid = new Map<string, number>();
+  for (const inv of invoices) {
+    if (inv.status !== 'paid') continue;
+    for (const line of inv.lines ?? []) {
+      if (!line.reservationNumber) continue;
+      paid.set(line.reservationNumber, (paid.get(line.reservationNumber) ?? 0) + line.amountCzk);
+    }
+  }
+  return paid;
+}
+
+/**
+ * A corporate booking's payment status once its paid invoices are counted.
+ *
+ * `derived` is what Beds24 says (its deposit field — normally empty for a
+ * corporate stay). The larger of the two amounts is taken, never their sum: if
+ * someone also typed the transfer into Beds24, adding them would count the
+ * same money twice. Invoice lines are whole crowns while a Beds24 price can
+ * carry haléře, so "Paid" allows half a crown short.
+ */
+export function corporatePaymentState(
+  price: number,
+  invoicePaidCzk: number,
+  derived: { paymentStatus: PaymentStatus; amountPaid: number },
+): { paymentStatus: PaymentStatus; amountPaid: number } {
+  if (!(invoicePaidCzk > 0)) return derived;
+  const amountPaid = Math.max(derived.amountPaid, invoicePaidCzk);
+  const paidInFull = price <= 0 || amountPaid + 0.5 >= price;
+  return { paymentStatus: paidInFull ? 'Paid' : 'Partially Paid', amountPaid };
 }
 
 // ─── Billing details ─────────────────────────────────────────────────────────

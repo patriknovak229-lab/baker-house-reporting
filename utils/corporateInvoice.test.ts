@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   buildInvoiceLines,
   corporateInvoiceNumber,
+  corporatePaymentState,
   dayOfMonth,
   dueDateFor,
   issueDateFor,
@@ -10,6 +11,7 @@ import {
   monthsWithNights,
   needsPaymentCheck,
   overlappingInvoice,
+  paidByReservation,
   parseDueRule,
   perNightAmounts,
   shiftMonth,
@@ -179,5 +181,59 @@ describe('missingBillingDetails', () => {
       'IČO or DIČ',
       'invoice email',
     ]);
+  });
+});
+
+describe('booking payment state from paid invoices', () => {
+  const month = (from: string, to: string) => buildInvoiceLines(LONG_STAY, from, to).lines;
+  const dec = month('2026-12-01', '2026-12-31');
+  const jan = month('2027-01-01', '2027-01-31');
+  const feb = month('2027-02-01', '2027-02-28');
+  const unpaid = { paymentStatus: 'Unpaid' as const, amountPaid: 0 };
+
+  it('adds up each booking\'s lines on paid invoices only', () => {
+    const paid = paidByReservation([
+      { status: 'paid', lines: dec },
+      { status: 'sent', lines: jan },
+      { status: 'void', lines: feb },
+      { status: 'scheduled', lines: null },
+    ]);
+    expect(paid.get('BH-1')).toBe(16321);
+    expect(paid.get('BH-2')).toBe(27518);
+    expect(paidByReservation([{ status: 'paid', lines: dec }, { status: 'paid', lines: jan }]).get('BH-2')).toBe(27518 + 60932);
+  });
+
+  it('skips lines of stays not booked yet', () => {
+    const lines = dec.map((l) => ({ ...l, reservationNumber: null }));
+    expect(paidByReservation([{ status: 'paid', lines }]).size).toBe(0);
+  });
+
+  it('December paid: the short stay is Paid, the long one Partially Paid', () => {
+    const paid = paidByReservation([{ status: 'paid', lines: dec }]);
+    expect(corporatePaymentState(16321, paid.get('BH-1')!, unpaid)).toEqual({ paymentStatus: 'Paid', amountPaid: 16321 });
+    expect(corporatePaymentState(143485, paid.get('BH-2')!, unpaid)).toEqual({ paymentStatus: 'Partially Paid', amountPaid: 27518 });
+  });
+
+  it('every month paid: the long stay is Paid, to the crown', () => {
+    const paid = paidByReservation([dec, jan, feb].map((lines) => ({ status: 'paid' as const, lines })));
+    expect(corporatePaymentState(143485, paid.get('BH-2')!, unpaid).paymentStatus).toBe('Paid');
+  });
+
+  it('a Beds24 price with haléře still reads Paid when the whole crowns are in', () => {
+    expect(corporatePaymentState(143485.4, 143485, unpaid).paymentStatus).toBe('Paid');
+    expect(corporatePaymentState(143485.6, 143485, unpaid).paymentStatus).toBe('Partially Paid');
+  });
+
+  it('nothing paid on invoices leaves Beds24\'s status alone', () => {
+    const fromBeds24 = { paymentStatus: 'Partially Paid' as const, amountPaid: 5000 };
+    expect(corporatePaymentState(143485, 0, fromBeds24)).toBe(fromBeds24);
+  });
+
+  it('takes the larger of Beds24 deposit and invoices, never their sum', () => {
+    expect(corporatePaymentState(143485, 27518, { paymentStatus: 'Partially Paid', amountPaid: 27518 })).toEqual({
+      paymentStatus: 'Partially Paid',
+      amountPaid: 27518,
+    });
+    expect(corporatePaymentState(143485, 27518, { paymentStatus: 'Paid', amountPaid: 143485 }).paymentStatus).toBe('Paid');
   });
 });

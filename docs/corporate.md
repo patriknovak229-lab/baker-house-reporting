@@ -118,7 +118,7 @@ block says what's missing otherwise). It opens the Invoices panel:
 
 **How lines are computed** (`utils/corporateInvoice.ts`, tested): only
 **created** stays are billed. Each stay's price is spread over its nights in
-whole crowns (largest remainder, sums back exactly) and an invoice takes the
+whole crowns (cumulative rounding, sums back exactly) and an invoice takes the
 nights inside its range — so a 73-night stay split Dec/Jan/Feb adds back to
 its price to the crown, whatever mix of monthly and ad hoc invoices covers it.
 Stays are overlaid with the **live Beds24 booking** (`utils/corporateInvoiceService.ts`):
@@ -153,6 +153,23 @@ auto-match pairs the company's transfer by VS or name + amount. When that
 record is reconciled the invoice turns **paid** (synced whenever invoices are
 listed). Otherwise "Mark paid" by hand.
 
+**Booking payment status** (Transactions badge, drawer "Amount paid"): a
+corporate booking's paid-to-date is the sum of its lines on **paid** invoices
+(`paidByReservation` + `corporatePaymentState`, applied in `GET /api/bookings`
+by reservation number). Part of the price → **Partially Paid** with the
+outstanding balance; all of it (to half a crown) → **Paid**. Nothing is written
+to Beds24. The larger of the Beds24 deposit and the invoiced amount counts,
+never the sum. A manual payment-status override still wins.
+
+**Drive**: every issued PDF is filed to "Baker House - Příjmy" (the guest
+invoices' folder, `getOrCreateRevenueFolder`) and linked on its revenue record,
+where Statements → invoice folder copies it for the accountant. Filing runs on
+the signed-in operator's Google token, so: Issue / Send now (panel or ad hoc
+form) file straight away; invoices the cron issued are filed by
+`POST /api/corporate/invoices/drive` when the Corporate tab or the Invoices
+panel next loads (a few per call, Redis lock per invoice, idempotent). The row
+shows **Drive** once filed, **File to Drive** otherwise.
+
 **Check invoice payment** (Transactions pill, right column, corporate view
 roles): every issued/sent invoice from the day AFTER its due date while
 unpaid — `GET /api/corporate/invoices/overdue`. Panel: PDF, Mark paid,
@@ -167,8 +184,9 @@ the invoice-alert Telegram chat.
 
 **Routes**: `GET|POST /api/corporate/invoices` (list / create monthly or ad
 hoc), `POST …/preview` (no save), `POST …/action` (issue, send, reschedule,
-cancel, void, markPaid, unmarkPaid, snooze), `GET …/document`, `GET …/overdue`.
-The three that render PDFs are in `CHROMIUM_ROUTES`; the PDF/email half lives
+cancel, void, markPaid, unmarkPaid, snooze, fileToDrive), `GET …/document`,
+`GET …/overdue`, `POST …/drive` (file the ones not in Drive yet).
+The four that render PDFs are in `CHROMIUM_ROUTES`; the PDF/email half lives
 in `utils/corporateInvoiceSend.ts` so preview/overdue don't bundle Chromium.
 
 **Storage**: `corporate_invoices` (`lib/db/schema/corporate.ts`, migration

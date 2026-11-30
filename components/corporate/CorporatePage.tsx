@@ -23,6 +23,7 @@ import {
 } from '@/utils/corporateShared';
 import { AgreementStatusBadge, roomShortLabel } from './ui';
 import NewAgreementModal from './NewAgreementModal';
+import { fileMissingInvoicesToDrive } from './invoiceApi';
 import AgreementDetail from './AgreementDetail';
 
 export default function CorporatePage({ role }: { role?: Role }) {
@@ -69,6 +70,12 @@ export default function CorporatePage({ role }: { role?: Role }) {
   useEffect(() => {
     void loadList();
   }, [loadList]);
+
+  // Invoices the 10:00 cron issued can't be filed to Drive then (no Google
+  // sign-in on the server) — file them now, in the background.
+  useEffect(() => {
+    if (allowed) void fileMissingInvoicesToDrive();
+  }, [allowed]);
 
   useEffect(() => {
     if (selectedId) void loadDetail(selectedId);

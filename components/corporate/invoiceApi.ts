@@ -4,7 +4,7 @@
  */
 import type { CorporateInvoice } from '@/utils/corporateInvoice';
 
-export type InvoiceAction = 'issue' | 'send' | 'reschedule' | 'cancel' | 'void' | 'markPaid' | 'unmarkPaid' | 'snooze';
+export type InvoiceAction = 'issue' | 'send' | 'reschedule' | 'cancel' | 'void' | 'markPaid' | 'unmarkPaid' | 'snooze' | 'fileToDrive';
 
 export interface ActionResult {
   invoice?: CorporateInvoice;
@@ -12,6 +12,11 @@ export interface ActionResult {
   outcome?: 'sent' | 'deferred';
   notes?: string[];
   revenueError?: string | null;
+  /** issue / send: the PDF could not be filed in Drive (the invoice itself is fine). */
+  driveError?: string | null;
+  /** fileToDrive: true = uploaded now, false = it was already there. */
+  filed?: boolean;
+  driveUrl?: string;
 }
 
 async function json<T>(res: Response): Promise<T> {
@@ -32,6 +37,40 @@ export async function invoiceAction(id: string, action: InvoiceAction, extra: Re
 export async function listInvoices(agreementId: string): Promise<CorporateInvoice[]> {
   const res = await fetch(`/api/corporate/invoices?agreementId=${encodeURIComponent(agreementId)}`);
   return (await json<{ invoices: CorporateInvoice[] }>(res)).invoices;
+}
+
+export interface DriveCatchUp {
+  filed: string[];
+  pending: number;
+  errors: string[];
+}
+
+let catchUp: Promise<DriveCatchUp | null> | null = null;
+
+async function runDriveCatchUp(): Promise<DriveCatchUp> {
+  const total: DriveCatchUp = { filed: [], pending: 0, errors: [] };
+  // The server files a few per call (each renders a PDF); keep going while it makes progress.
+  for (let round = 0; round < 5; round++) {
+    const r = await json<DriveCatchUp>(await fetch('/api/corporate/invoices/drive', { method: 'POST' }));
+    total.filed.push(...r.filed);
+    total.pending = r.pending;
+    total.errors = r.errors;
+    if (r.filed.length === 0 || r.pending === 0) break;
+  }
+  return total;
+}
+
+/**
+ * File every issued invoice that isn't in Drive yet — the ones the cron issued
+ * while nobody was signed in. Runs once per page load however many callers
+ * ask (the Corporate tab and each Invoices panel); never throws, null on failure.
+ */
+export function fileMissingInvoicesToDrive(): Promise<DriveCatchUp | null> {
+  catchUp ??= runDriveCatchUp().catch((err) => {
+    console.warn('[corporate] Drive catch-up failed:', err instanceof Error ? err.message : err);
+    return null;
+  });
+  return catchUp;
 }
 
 /** The invoice as HTML in a new tab — the frozen document, or a watermarked preview while scheduled. */

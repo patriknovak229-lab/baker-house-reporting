@@ -233,12 +233,24 @@ export function describePeriod(inv: Pick<CorporateInvoice, 'billedMonth' | 'peri
   return inv.billedMonth ? monthLabel(inv.billedMonth) : `${offerDate(inv.periodFrom)} – ${offerDate(addDays(inv.periodTo, 1))}`;
 }
 
+/** The issued PDF as filed in Drive — kept on the revenue record. */
+export interface InvoiceDriveFile {
+  fileId: string;
+  fileName: string;
+  url: string;
+}
+
 /**
  * The issued invoice as a revenue record: category accommodation_direct,
  * pending until Accounting's auto-match pairs it with the company's transfer
  * (by the VS = invoice number digits, or the company name + exact amount).
+ *
+ * `drive` records the PDF filed to "Baker House - Příjmy", which is what
+ * Statements → invoice folder copies for the accountant. Without it the record
+ * keeps whatever file it already had. Also (re)creates a record that failed to
+ * write at issue time.
  */
-async function upsertRevenueRecord(inv: CorporateInvoice): Promise<void> {
+export async function upsertRevenueRecord(inv: CorporateInvoice, drive?: InvoiceDriveFile): Promise<void> {
   if (!inv.invoiceNumber || inv.amountCzk === null || !inv.billTo) return;
   const all = await readAllRevenueInvoices();
   const id = revenueIdFor(inv.id);
@@ -256,9 +268,9 @@ async function upsertRevenueRecord(inv: CorporateInvoice): Promise<void> {
     description: `Corporate ${describePeriod(inv)} · ${inv.agreementId}`,
     bankTransactionId: prev?.bankTransactionId,
     reconciledAt: prev?.reconciledAt,
-    driveFileId: prev?.driveFileId,
-    driveFileName: prev?.driveFileName,
-    driveUrl: prev?.driveUrl,
+    driveFileId: drive?.fileId ?? prev?.driveFileId,
+    driveFileName: drive?.fileName ?? prev?.driveFileName,
+    driveUrl: drive?.url ?? prev?.driveUrl,
     createdAt: prev?.createdAt ?? new Date().toISOString(),
   };
   const next = prev ? all.map((r) => (r.id === id ? record : r)) : [...all, record];
@@ -278,12 +290,12 @@ async function markRevenueRecordMistake(inv: CorporateInvoice): Promise<void> {
  * an issued/sent invoice whose record is reconciled is paid. Returns the
  * invoices with any newly paid ones updated.
  */
-export async function syncPaidFromBank(invoices: CorporateInvoice[]): Promise<CorporateInvoice[]> {
+export async function syncPaidFromBank(invoices: CorporateInvoice[], revenueRecords?: RevenueInvoice[]): Promise<CorporateInvoice[]> {
   const open = invoices.filter((i) => (i.status === 'issued' || i.status === 'sent') && i.invoiceNumber);
   if (open.length === 0) return invoices;
   let revenue: RevenueInvoice[];
   try {
-    revenue = await readAllRevenueInvoices();
+    revenue = revenueRecords ?? (await readAllRevenueInvoices());
   } catch (err) {
     console.error('[corporate-invoice] revenue read for paid sync failed:', err);
     return invoices;
@@ -298,6 +310,16 @@ export async function syncPaidFromBank(invoices: CorporateInvoice[]): Promise<Co
     if (next) updated.set(inv.id, next);
   }
   return invoices.map((i) => updated.get(i.id) ?? i);
+}
+
+/** Each invoice with the Drive link of its filed PDF (null = not filed yet). */
+export function attachDriveLinks(invoices: CorporateInvoice[], revenue: RevenueInvoice[]): CorporateInvoice[] {
+  const byId = new Map(revenue.map((r) => [r.id, r]));
+  return invoices.map((inv) => {
+    const rec = byId.get(revenueIdFor(inv.id));
+    const driveUrl = rec?.driveFileId ? rec.driveUrl || `https://drive.google.com/file/d/${rec.driveFileId}/view` : null;
+    return { ...inv, driveUrl };
+  });
 }
 
 // ─── Payment state ───────────────────────────────────────────────────────────
