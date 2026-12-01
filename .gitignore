@@ -43,3 +43,6 @@ client_secret*.json
 
 # Claude Code machine-local settings (permission allowlists) — not shareable.
 .claude/settings.local.json
+
+# Private reports (per-apartment revenue etc.) — this repo is PUBLIC
+/private-reports/

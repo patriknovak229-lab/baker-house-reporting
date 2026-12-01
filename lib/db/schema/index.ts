@@ -29,3 +29,4 @@ export * from './team';
 export * from './webPayments';
 export * from './scheduledPaymentLinks';
 export * from './appUsers';
+export * from './revenueLedger';

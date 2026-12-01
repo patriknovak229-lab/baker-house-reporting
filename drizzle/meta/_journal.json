@@ -211,6 +211,13 @@
       "when": 1795776868759,
       "tag": "0029_corporate_commission",
       "breakpoints": true
+    },
+    {
+      "idx": 30,
+      "version": "7",
+      "when": 1796149946773,
+      "tag": "0030_revenue_ledger",
+      "breakpoints": true
     }
   ]
 }
