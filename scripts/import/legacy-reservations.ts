@@ -228,7 +228,10 @@ async function main() {
         set: {
           apiReference: sql`excluded.api_reference`,
           channel: sql`excluded.channel`,
-          room: sql`excluded.room`,
+          // A studio placed by scripts/import/allocate-legacy-studios.ts stays
+          // placed: the export still says only "1KK Deluxe Studios".
+          room: sql`CASE WHEN ${bookingsMirror.raw} -> 'legacy' ? 'studioAllocation' AND excluded.room = '1KK Deluxe Studios'
+                         THEN ${bookingsMirror.room} ELSE excluded.room END`,
           linkedRooms: sql`excluded.linked_rooms`,
           checkInDate: sql`excluded.check_in_date`,
           checkOutDate: sql`excluded.check_out_date`,
@@ -244,8 +247,11 @@ async function main() {
           commissionAmount: sql`excluded.commission_amount`,
           status: sql`excluded.status`,
           isCancelled: sql`excluded.is_cancelled`,
-          isUnallocatedVr: sql`excluded.is_unallocated_vr`,
-          raw: sql`excluded.raw`,
+          isUnallocatedVr: sql`CASE WHEN ${bookingsMirror.raw} -> 'legacy' ? 'studioAllocation' AND excluded.room = '1KK Deluxe Studios'
+                                    THEN false ELSE excluded.is_unallocated_vr END`,
+          raw: sql`CASE WHEN ${bookingsMirror.raw} -> 'legacy' ? 'studioAllocation'
+                        THEN jsonb_set(excluded.raw, '{legacy,studioAllocation}', ${bookingsMirror.raw} -> 'legacy' -> 'studioAllocation', true)
+                        ELSE excluded.raw END`,
           syncedAt: sql`now()`,
         },
         setWhere: eq(bookingsMirror.source, LEGACY_SOURCE),

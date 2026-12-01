@@ -625,3 +625,98 @@ export function parseExclusions(text: string): Map<string, string> {
   }
   return out;
 }
+
+// ── Placing one-room Deluxe-studio stays (Patrik, 2026-12-01) ───────────────
+
+export type DeluxeStudio = 'K.202' | 'K.203';
+
+export interface StudioStay {
+  reservationNumber: string;
+  checkIn: string; // YYYY-MM-DD
+  checkOut: string; // YYYY-MM-DD (exclusive)
+  /** When the booking was made — ISO instant, or YYYY-MM-DD when only the day is known. */
+  bookedAt: string;
+  cancelled: boolean;
+}
+
+export interface OccupiedSpan {
+  room: DeluxeStudio;
+  checkIn: string;
+  checkOut: string;
+}
+
+export interface StudioAllocation {
+  room: DeluxeStudio;
+  /** What the plain rule would have given; differs only where it could not fit. */
+  preferred: DeluxeStudio;
+}
+
+/**
+ * One-room bookings of the Deluxe-studio type made before Beds24 never said
+ * which studio the guest got. Patrik's rule for the allocation at the time:
+ * the FIRST booking goes to K.203; a booking that overlaps one already there
+ * goes to K.202. "First" = booked first.
+ *
+ * Applied as a search in booking order, K.203 before K.202, around stays that
+ * are already fixed (Airbnb listings per studio, "Twins" bookings holding
+ * both, the first Beds24 bookings). Where the plain rule runs into a fixed
+ * stay — both studios taken on some night — the earliest decision that can
+ * change is changed, so every stay still fits; `preferred` records what the
+ * plain rule wanted. Cancelled stays occupy nothing and go to K.203.
+ * Throws when no placement fits at all.
+ */
+export function allocateDeluxeStudios(stays: StudioStay[], fixed: OccupiedSpan[]): Map<string, StudioAllocation> {
+  const nights = (from: string, to: string) => {
+    const out: string[] = [];
+    for (let d = new Date(`${from}T00:00:00Z`); d < new Date(`${to}T00:00:00Z`); d.setUTCDate(d.getUTCDate() + 1)) {
+      out.push(d.toISOString().slice(0, 10));
+    }
+    return out;
+  };
+  const taken = new Map<string, number>(); // `${room}|${night}` → count
+  const key = (room: DeluxeStudio, night: string) => `${room}|${night}`;
+  for (const f of fixed) for (const n of nights(f.checkIn, f.checkOut)) taken.set(key(f.room, n), (taken.get(key(f.room, n)) ?? 0) + 1);
+
+  const active = stays
+    .filter((s) => !s.cancelled)
+    .sort((a, b) =>
+      a.bookedAt !== b.bookedAt
+        ? a.bookedAt.localeCompare(b.bookedAt)
+        : a.checkIn !== b.checkIn
+          ? a.checkIn.localeCompare(b.checkIn)
+          : a.reservationNumber.localeCompare(b.reservationNumber),
+    );
+  const stayNights = active.map((s) => nights(s.checkIn, s.checkOut));
+  const ORDER: DeluxeStudio[] = ['K.203', 'K.202'];
+  const chosen: DeluxeStudio[] = [];
+  const preferred: DeluxeStudio[] = [];
+  const free = (room: DeluxeStudio, i: number) => stayNights[i].every((n) => !taken.get(key(room, n)));
+  const occupy = (room: DeluxeStudio, i: number, delta: number) => {
+    for (const n of stayNights[i]) taken.set(key(room, n), (taken.get(key(room, n)) ?? 0) + delta);
+  };
+
+  // The plain rule, for reporting deviations.
+  for (let i = 0; i < active.length; i += 1) {
+    preferred[i] = free('K.203', i) ? 'K.203' : 'K.202';
+    occupy(preferred[i], i, 1);
+  }
+  for (let i = 0; i < active.length; i += 1) occupy(preferred[i], i, -1);
+
+  const place = (i: number): boolean => {
+    if (i === active.length) return true;
+    for (const room of ORDER) {
+      if (!free(room, i)) continue;
+      occupy(room, i, 1);
+      chosen[i] = room;
+      if (place(i + 1)) return true;
+      occupy(room, i, -1);
+    }
+    return false;
+  };
+  if (!place(0)) throw new Error('No placement of the Deluxe-studio stays fits around the fixed bookings');
+
+  const out = new Map<string, StudioAllocation>();
+  active.forEach((s, i) => out.set(s.reservationNumber, { room: chosen[i], preferred: preferred[i] }));
+  for (const s of stays) if (s.cancelled) out.set(s.reservationNumber, { room: 'K.203', preferred: 'K.203' });
+  return out;
+}
