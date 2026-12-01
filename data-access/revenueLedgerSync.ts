@@ -19,7 +19,7 @@ import type { RevenueChangeRow } from '@/lib/db/schema/revenueLedger';
 import { readsFromPostgres } from '@/lib/dataStore';
 import { loadArchiveReservations } from '@/data-access/analytics/performance';
 import { hashRevenueInputs, toNightInsert } from '@/data-access/revenueLedger';
-import type { RevenueBasisInputs } from '@/utils/revenueLedger';
+import { isLegacyReservation, type RevenueBasisInputs } from '@/utils/revenueLedger';
 import {
   describeFieldDiff,
   emptyBookingState,
@@ -417,9 +417,16 @@ export async function revenueMonthOverview(month: string): Promise<RevenueMonthO
   const isClosed = row?.status === 'closed';
   const inMonth = new Set(rowsOf<{ reservation_number: string }>(monthResRows).map((r) => r.reservation_number));
   const pendingForMonth = pending.filter((c) => inMonth.has(c.reservationNumber) || c.delta.some((d) => d.month === month));
-  const unallocated = rowsOf<{ reservation_number: string; apartment: string; nights: string }>(unallocRows)
-    .filter((r) => !PHYSICAL_ROOMS.has(r.apartment))
+  const unplaced = rowsOf<{ reservation_number: string; apartment: string; nights: string }>(unallocRows).filter(
+    (r) => !PHYSICAL_ROOMS.has(r.apartment),
+  );
+  // Pre-Beds24 stays were imported on their room TYPE ("1KK Deluxe Studios")
+  // and can never be placed in Beds24, so they don't block a close — they are
+  // frozen as they are, the way Apartment performance already shows them.
+  const unallocated = unplaced
+    .filter((r) => !isLegacyReservation(r.reservation_number))
     .map((r) => ({ reservationNumber: r.reservation_number, apartment: r.apartment, nights: num(r.nights) }));
+  const legacyUnplaced = new Set(unplaced.filter((r) => isLegacyReservation(r.reservation_number)).map((r) => r.reservation_number)).size;
   const earlierOpen = rowsOf<{ month: string }>(earlierRows).map((r) => r.month).filter((m) => !closed.has(m));
   const totals = isClosed && row?.totals ? (row.totals as Record<string, ApartmentTotals>) : await liveMonthTotals(month);
   return {
@@ -435,6 +442,7 @@ export async function revenueMonthOverview(month: string): Promise<RevenueMonthO
     pendingForMonth,
     pending,
     unallocated,
+    legacyUnplaced,
     lastSync,
     canClose: !isClosed && month < currentMonth && earlierOpen.length === 0 && pendingForMonth.length === 0 && unallocated.length === 0,
   };

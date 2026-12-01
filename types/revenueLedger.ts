@@ -65,6 +65,8 @@ export interface RevenueMonthOverview {
   pending: RevenueChangeView[];
   /** Bookings with nights here but no physical apartment (blocks closing it). */
   unallocated: { reservationNumber: string; apartment: string; nights: number }[];
+  /** Pre-Beds24 stays on a room type, never placeable — shown, not blocking. */
+  legacyUnplaced: number;
   lastSync: LedgerSyncResult | null;
   canClose: boolean;
 }

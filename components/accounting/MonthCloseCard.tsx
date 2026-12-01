@@ -190,6 +190,15 @@ export default function MonthCloseCard({
                 ? 'Every booking has an apartment'
                 : `No apartment yet: ${data.unallocated.map((u) => `${u.reservationNumber} (${u.apartment}, ${u.nights} n)`).join(', ')} — assign in Beds24`}
             </Check>
+            {data.legacyUnplaced > 0 && (
+              <li className="flex gap-2">
+                <span className="w-4 shrink-0 font-bold text-gray-400">i</span>
+                <span className="text-gray-500">
+                  {data.legacyUnplaced} pre-Beds24 stay{data.legacyUnplaced === 1 ? '' : 's'} on a room type, not an apartment —
+                  they can&apos;t be placed and are frozen as they are
+                </span>
+              </li>
+            )}
             <Check ok={computed.length > 0 && cleaningToCheck.length === 0} warn>
               {computed.length === 0
                 ? 'Cleaning status not loaded (the settlement cards below did not load)'
