@@ -5,7 +5,8 @@
  * computeGrossProfit engine, so a settlement can never disagree with what the
  * Performance dashboard shows for the same rooms/period.
  */
-import type { Reservation } from '@/types/reservation';
+import type { Reservation, Room } from '@/types/reservation';
+import type { GrossProfitTotals } from '@/utils/grossProfit';
 import type {
   VariableCostEntry,
   VariableCostsLookup,
@@ -220,16 +221,22 @@ export type ComputedSettlement = Omit<
   'id' | 'status' | 'bankTransactionId' | 'reconciledAt' | 'createdAt' | 'createdBy'
 > & { cleaningBreakdown: CleaningBreakdown };
 
-export function computeSettlement(
-  unit: CommissionUnit,
+/**
+ * The gross-profit waterfall for a set of physical rooms over one month.
+ *
+ * This is the whole money path of a settlement, before any pooling or
+ * commission: the Urban pool passes its three rooms, a standalone unit its one.
+ * Analytics → Apartment performance calls it with ONE room at a time for every
+ * apartment (Urban included), which is what keeps its per-apartment figures
+ * summing exactly to the pool the owner statements are built on.
+ */
+export function roomsGrossProfit(
+  rooms: Room[],
   month: string,
   reservations: Reservation[],
   costs: VariableCostBundle,
-): ComputedSettlement {
+): GrossProfitTotals {
   const range = monthRange(month);
-  const rooms = unit.mode === 'urban-pool' ? URBAN_POOL_ROOMS : [unit.room];
-  const divisor = unit.mode === 'urban-pool' ? URBAN_POOL_DIVISOR : 1;
-
   // Mirror PerformancePage.filteredReservations: expand links, drop blackouts,
   // keep in-period, scope to the pool/room. computeGrossProfit sums net sales
   // over exactly the reservations it receives, so the pre-filter is essential.
@@ -237,7 +244,7 @@ export function computeSettlement(
     (r) => !r.isBlackout && hasRevenueInPeriod(r, range) && rooms.includes(r.room),
   );
 
-  const t = computeGrossProfit(
+  return computeGrossProfit(
     scoped,
     range,
     costs.byDateRoom,
@@ -248,6 +255,19 @@ export function computeSettlement(
     costs.dismissedCleaningKeys,
     rooms,
   );
+}
+
+export function computeSettlement(
+  unit: CommissionUnit,
+  month: string,
+  reservations: Reservation[],
+  costs: VariableCostBundle,
+): ComputedSettlement {
+  const range = monthRange(month);
+  const rooms = unit.mode === 'urban-pool' ? URBAN_POOL_ROOMS : [unit.room];
+  const divisor = unit.mode === 'urban-pool' ? URBAN_POOL_DIVISOR : 1;
+
+  const t = roomsGrossProfit(rooms, month, reservations, costs);
 
   /**
    * Guests whose last night was in the previous month check out on the 1st.

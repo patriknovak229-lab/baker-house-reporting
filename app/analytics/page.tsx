@@ -22,7 +22,13 @@ export default async function Page() {
   if (process.env.NODE_ENV === 'development' && process.env.DEV_ADMIN_EMAIL) {
     const devRole = isRole(process.env.DEV_ROLE) ? process.env.DEV_ROLE : 'admin';
     if (!canAccessAnalytics(devRole)) redirect('/');
-    return <AnalyticsPage canRefreshMarket={can(devRole, 'analytics', 'change')} canSeeWebFunnel={can(devRole, 'analytics')} />;
+    return (
+      <AnalyticsPage
+        canRefreshMarket={can(devRole, 'analytics', 'change')}
+        canSeeWebFunnel={can(devRole, 'analytics')}
+        canSeePerformance={can(devRole, 'analytics', 'change')}
+      />
+    );
   }
 
   const session = await auth();
@@ -43,6 +49,8 @@ export default async function Page() {
     <AnalyticsPage
       canRefreshMarket={can(role, 'analytics', 'change')}
       canSeeWebFunnel={can(role, 'analytics')}
+      // Admin only: the tab carries apartment purchase prices, owner-held ones included.
+      canSeePerformance={can(role, 'analytics', 'change')}
     />
   );
 }

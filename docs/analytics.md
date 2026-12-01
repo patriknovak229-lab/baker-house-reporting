@@ -761,3 +761,44 @@ Urban 823 Kč, Deluxe 866 Kč, K.201 1 351 Kč, O.308 1 367 Kč per checkout.
   bookings, no verdict.
 - Perks are not costed in any of these.
 
+
+## 12. Apartment performance (admin only)
+
+What each **physical** apartment earned and what that is as a return on the money
+put into it. Admin only (`can(role, 'analytics', 'change')`) because it carries
+purchase prices, owner-held apartments included. Takes **no filters** — the
+period is a year picker or *All history*, finished months only.
+
+**Lines.** GBV → Net Sales → **Operational Profit** → Gross Profit.
+- Operational Profit = Net Sales − cleaning − laundry − consumables − wear & tear − misc:
+  only costs a stay causes, so apartments and room types compare like for like
+  (the Urban parking contract no longer tilts the comparison).
+- Gross Profit = Operational Profit − long-term contracts (the cleaning app's
+  subscriptions, itemised). Identical to the Commission tab's Gross Profit.
+
+**Same money path as the owner statements.** `roomsGrossProfit` in
+`utils/commissionCalc.ts` is what `computeSettlement` calls; this tab calls it with
+one room at a time, Urban included. So a standalone apartment equals its commission
+figure, and K.102 + K.103 + K.106 equal the Urban pool. Bookings come from the
+Postgres archive, re-projected from `bookings_mirror.raw` with the same overlays as
+`/api/bookings` (Stripe fees, mid-stay moves, non-arrivals, refunds, retained
+fees, shortened stays) — the Redis cache only holds arrival ±1 year.
+Cross-check: `npx tsx scripts/verify/apartment-performance.ts 2026` (archive vs
+cache, read-only). On 2026-12-01 Feb–Nov 2026 matched to the koruna; Jan 2026
+K.202/K.203 differ only by pre-Beds24 legacy revenue, which only the archive has.
+
+**Reliable months** follow the Commission annual table (`isReliableMonth`): totals,
+averages and returns count only those. Unallocated (virtual-room) bookings join
+their room type and the business row, never an apartment, and only in months
+where an apartment of that type is reliable.
+
+**Return p.a.** = 12 × profit ÷ investment per month; for a room type / the
+business 12 × Σ profit ÷ Σ (investment × months), so apartments weigh by the money
+in them. Counted from each apartment's "trading since" month. Investments live in
+one `app_settings` row (`apartment-investments`): purchase price, equipment, first
+trading month. **Local dev writes to the production DB — don't save from local.**
+
+Files: `utils/apartmentPerformance.ts` (pure engine + tests),
+`data-access/analytics/performance.ts` (loader), `data-access/apartmentInvestments.ts`,
+`app/api/analytics/performance/{route.ts,investments/route.ts}`,
+`components/analytics/PerformanceSection.tsx`.

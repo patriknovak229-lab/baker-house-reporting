@@ -38,6 +38,8 @@ import BookingWindowSection from './BookingWindowSection';
 import RatesSection from './RatesSection';
 import CostsSection from './CostsSection';
 import WebFunnelSection from './WebFunnelSection';
+import PerformanceSection from './PerformanceSection';
+import type { PerformanceResponse } from '@/utils/apartmentPerformance';
 
 /**
  * The five questions the section exists to answer, in the order a revenue decision
@@ -50,6 +52,8 @@ const SECTIONS = [
   { id: 'booking-window', label: 'Booking window', blurb: 'When it sells, and what it earns' },
   { id: 'rates', label: 'Rates', blurb: 'Plans, deals and channels in gross profit' },
   { id: 'costs', label: 'Costs & commissions', blurb: 'What a night costs to sell and service' },
+  /** Admin only — carries apartment purchase prices. Ignores the filter bar. */
+  { id: 'performance', label: 'Apartment performance', blurb: 'Profit and return per apartment' },
   /** Admin only (new tabs default to admin) — hidden from the nav for every other role. */
   { id: 'web-funnel', label: 'Web funnel', blurb: 'Site searches to direct bookings' },
 ] as const;
@@ -67,11 +71,14 @@ const idle = <T,>(): SectionState<T> => ({ data: null, loading: false, error: nu
 export default function AnalyticsPage({
   canRefreshMarket = false,
   canSeeWebFunnel = false,
+  canSeePerformance = false,
 }: {
   /** Admin/super only — the refresh spends PriceLabs credit. */
   canRefreshMarket?: boolean;
   /** Admin only — the route enforces it too. */
   canSeeWebFunnel?: boolean;
+  /** Admin only — the routes enforce it too. */
+  canSeePerformance?: boolean;
 }) {
   const [filters, setFilters] = useState<AnalyticsFilters>(defaultFilters);
   const [section, setSection] = useState<SectionId>('overview');
@@ -87,6 +94,26 @@ export default function AnalyticsPage({
   const [webFunnel, setWebFunnel] = useState<SectionState<WebFunnelResponse>>(idle);
   /** "Copy now" result — held here because the reload it triggers remounts the section. */
   const [webFunnelCopyNote, setWebFunnelCopyNote] = useState<string | null>(null);
+  /**
+   * Apartment performance takes no filters (it is always whole-history, per
+   * apartment), so it is loaded once and survives filter changes — unlike the
+   * sections above, it never goes through `load` / `resetCaches`.
+   */
+  const [performance, setPerformance] = useState<SectionState<PerformanceResponse>>(idle);
+  const performanceRequested = useRef(false);
+  const loadPerformance = useCallback(async () => {
+    performanceRequested.current = true;
+    setPerformance({ data: null, loading: true, error: null });
+    try {
+      const res = await fetch('/api/analytics/performance');
+      const body = await res.json();
+      if (!res.ok) throw new Error(body?.error ?? `HTTP ${res.status}`);
+      setPerformance({ data: body as PerformanceResponse, loading: false, error: null });
+    } catch (err) {
+      performanceRequested.current = false;
+      setPerformance({ data: null, loading: false, error: err instanceof Error ? err.message : 'Failed to load' });
+    }
+  }, []);
 
   /**
    * The market benchmark is loaded once at page level rather than per section,
@@ -109,6 +136,7 @@ export default function AnalyticsPage({
     rates: null,
     costs: null,
     'web-funnel': null,
+    performance: null, // unused — see loadPerformance
   });
 
   useEffect(() => {
@@ -187,7 +215,8 @@ export default function AnalyticsPage({
     if (section === 'costs') void load<CostsResponse>('costs', 'costs', setCosts);
     if (section === 'web-funnel' && canSeeWebFunnel)
       void load<WebFunnelResponse>('web-funnel', 'web-funnel', setWebFunnel);
-  }, [section, load, canSeeWebFunnel]);
+    if (section === 'performance' && canSeePerformance && !performanceRequested.current) void loadPerformance();
+  }, [section, load, canSeeWebFunnel, canSeePerformance, loadPerformance]);
 
   const resetCaches = useCallback(() => {
     loadedFor.current = {
@@ -197,6 +226,7 @@ export default function AnalyticsPage({
       rates: null,
       costs: null,
       'web-funnel': null,
+      performance: null,
     };
     setOverview(idle);
     setOccupancy(idle);
@@ -373,7 +403,9 @@ export default function AnalyticsPage({
         />
 
         <nav className="flex gap-1 mt-6 mb-6 overflow-x-auto -mx-1 px-1 print:hidden [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-          {SECTIONS.filter((s) => s.id !== 'web-funnel' || canSeeWebFunnel).map((s) => (
+          {SECTIONS.filter(
+            (s) => (s.id !== 'web-funnel' || canSeeWebFunnel) && (s.id !== 'performance' || canSeePerformance),
+          ).map((s) => (
             <button
               key={s.id}
               onClick={() => setSection(s.id)}
@@ -418,6 +450,18 @@ export default function AnalyticsPage({
         {section === 'costs' && (
           <SectionFrame state={costs} onRetry={() => { loadedFor.current.costs = null; void load<CostsResponse>('costs', 'costs', setCosts); }}>
             {(data) => <CostsSection data={data} />}
+          </SectionFrame>
+        )}
+        {section === 'performance' && canSeePerformance && (
+          <SectionFrame state={performance} onRetry={() => void loadPerformance()}>
+            {(data) => (
+              <PerformanceSection
+                data={data}
+                onInvestmentsSaved={(investments) =>
+                  setPerformance((prev) => (prev.data ? { ...prev, data: { ...prev.data, investments } } : prev))
+                }
+              />
+            )}
           </SectionFrame>
         )}
         {section === 'web-funnel' && canSeeWebFunnel && (
