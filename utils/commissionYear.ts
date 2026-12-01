@@ -516,7 +516,7 @@ function buildUnallocatedRow(
     if (!covered(month)) return null;
     const range = monthRange(month);
     const scoped = orphans.filter((r) => hasRevenueInPeriod(r, range));
-    const t = computeGrossProfit(scoped, range, {}, {}, [], [], [], []);
+    const t = computeGrossProfit(scoped, range, {}, [], [], [], []);
     return {
       ...emptyFigures(),
       gbv: t.gbv,

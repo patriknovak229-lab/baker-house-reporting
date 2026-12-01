@@ -96,7 +96,7 @@ function build(
     nights: stays.flatMap((s) => s.nights),
     bookings: stays.map((s) => s.booking),
     available,
-    turnoverByCheckout: null,
+    turnoverCells: null,
     leadBuckets: LEAD,
     losBuckets: LOS,
     farOut: { nearDays: 7, farDays: 30, premium: 0.15 },
@@ -136,7 +136,7 @@ describe('room classes', () => {
 describe('gross profit', () => {
   it('takes commission, fees and the stay’s turnover (spread over its nights) off gross', () => {
     const s = stay({ room: 'K.102', checkIn: '2026-06-02', nights: 2, perNight: 2000, commissionRate: 0.2 });
-    const r = build([s], { turnoverByCheckout: new Map([[`2026-06-04|K.102`, 800]]) });
+    const r = build([s], { turnoverCells: [{ date: '2026-06-04', room: 'K.102', amount: 800 }] });
     const t = r.classes[0].totals;
     expect(t.gbv).toBe(4000);
     expect(t.netSales).toBeCloseTo(3200, 6);
@@ -145,12 +145,37 @@ describe('gross profit', () => {
     expect(r.costCoverage).toMatchObject({ actual: 1, estimated: 0 });
   });
 
-  it('costs a stay with no logged cleaning at its unit’s average, and says so', () => {
+  it('estimates only a checkout that has not happened yet, at its unit’s average, and says so', () => {
     const logged = stay({ room: 'K.102', checkIn: '2026-06-02', nights: 2, perNight: 2000 });
     const future = stay({ room: 'K.103', checkIn: '2026-06-20', nights: 2, perNight: 2000 });
-    const r = build([logged, future], { turnoverByCheckout: new Map([[`2026-06-04|K.102`, 900]]) });
-    expect(r.costCoverage).toMatchObject({ actual: 1, estimated: 1 });
+    const r = build([logged, future], {
+      today: '2026-06-21',
+      turnoverCells: [{ date: '2026-06-04', room: 'K.102', amount: 900 }],
+    });
+    expect(r.costCoverage).toMatchObject({ actual: 1, estimated: 1, zeroCost: 0 });
     expect(r.classes[0].totals.turnoverCost).toBeCloseTo(1800, 6);
+  });
+
+  it('charges a past checkout with nothing billed zero, as the gross-profit views do', () => {
+    const logged = stay({ room: 'K.102', checkIn: '2026-06-02', nights: 2, perNight: 2000 });
+    const stayedOn = stay({ room: 'K.103', checkIn: '2026-06-20', nights: 2, perNight: 2000 });
+    const r = build([logged, stayedOn], { turnoverCells: [{ date: '2026-06-04', room: 'K.102', amount: 900 }] });
+    expect(r.costCoverage).toMatchObject({ actual: 2, estimated: 0, zeroCost: 1 });
+    expect(r.classes[0].totals.turnoverCost).toBeCloseTo(900, 6);
+  });
+
+  it('adds a mid-stay cleaning and a moved-out-of room to the stay the ledger ties them to', () => {
+    const s = stay({ room: 'K.103', checkIn: '2026-06-02', nights: 6, perNight: 2000 });
+    const res = s.booking.reservationNumber;
+    const r = build([s], {
+      turnoverCells: [
+        { date: '2026-06-08', room: 'K.103', amount: 800 }, // checkout
+        { date: '2026-06-05', room: 'K.103', amount: 600, reservation: res }, // mid-stay
+        { date: '2026-06-04', room: 'K.106', amount: 700, reservation: res }, // vacated room
+        { date: '2026-06-06', room: 'K.102', amount: 500 }, // manual, no stay: not this stay's
+      ],
+    });
+    expect(r.classes[0].totals.turnoverCost).toBeCloseTo(2100, 6);
   });
 });
 
@@ -401,7 +426,7 @@ describe('plan counterfactual (each stay vs the same stay on Non-refundable)', (
       line: STD('2026-06-12'),
       cancelledAt: '2026-06-01T10:00:00Z',
     });
-    const r = build([live, gone], { turnoverByCheckout: new Map([[`2026-06-04|K.102`, 800]]) });
+    const r = build([live, gone], { turnoverCells: [{ date: '2026-06-04', room: 'K.102', amount: 800 }] });
     const std = summary(r, '1kk').find((p) => p.plan === 'Standard')!;
     const net = 2 * 2300 * 0.83;
     expect(std.realisedGp).toBeCloseTo(net - 800, 6);

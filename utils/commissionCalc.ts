@@ -7,11 +7,7 @@
  */
 import type { Reservation, Room } from '@/types/reservation';
 import type { GrossProfitTotals } from '@/utils/grossProfit';
-import type {
-  VariableCostEntry,
-  VariableCostsLookup,
-  SubscriptionItem,
-} from '@/utils/variableCostsShared';
+import type { VariableCostsLookup, SubscriptionItem } from '@/utils/variableCostsShared';
 import type { DateRange } from '@/utils/periodUtils';
 import { getNightsInPeriod } from '@/utils/periodUtils';
 import { isFinalSegmentPiece } from '@/utils/roomSegments';
@@ -61,7 +57,6 @@ export function negativePayableWarning(s: {
 
 export interface VariableCostBundle {
   byDateRoom: VariableCostsLookup;
-  byReservation: Record<string, VariableCostEntry>;
   subscriptionItems: SubscriptionItem[];
   manualCleaningKeys: string[];
   noLaundryKeys: string[];
@@ -174,8 +169,6 @@ export function cleaningEventsForUnit(
   for (const [key, stays] of checkouts) {
     if (billedKeys.has(key)) continue;
     const stay = stays[0];
-    // A cleaning booked against the reservation itself still counts as billed.
-    if ((costs.byReservation[stay.reservationNumber]?.cleaning ?? 0) > 0) continue;
     const [date, roomId] = key.split('|');
     rows.push({
       date,
@@ -248,7 +241,6 @@ export function roomsGrossProfit(
     scoped,
     range,
     costs.byDateRoom,
-    costs.byReservation,
     costs.subscriptionItems,
     costs.manualCleaningKeys,
     costs.noLaundryKeys,

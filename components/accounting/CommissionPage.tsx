@@ -84,7 +84,6 @@ export default function CommissionPage() {
           const r = body as VariableCostsResponse;
           setCosts({
             byDateRoom: r.byDateRoom,
-            byReservation: r.byReservation ?? {},
             subscriptionItems: r.subscriptionItems ?? [],
             manualCleaningKeys: r.manualCleaningKeys ?? [],
             noLaundryKeys: r.noLaundryKeys ?? [],
@@ -93,7 +92,6 @@ export default function CommissionPage() {
         } else {
           setCosts({
             byDateRoom: body as VariableCostsLookup,
-            byReservation: {},
             subscriptionItems: [],
             manualCleaningKeys: [],
             noLaundryKeys: [],

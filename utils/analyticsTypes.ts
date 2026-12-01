@@ -1391,10 +1391,12 @@ export interface RatesResponse {
   /** How the turnover cost in every GP figure was sourced. */
   costCoverage: {
     available: boolean;
-    /** Booking-rooms whose checkout cleaning is logged in the cleaning app. */
+    /** Booking-rooms that checked out: charged exactly the cells billed for them (may be 0). */
     actual: number;
-    /** Booking-rooms costed at their unit's average turnover (future, legacy or unlogged). */
+    /** Booking-rooms costed at their unit's average checkout (not checked out yet, or pre-Beds24). */
     estimated: number;
+    /** Of `actual`, stays with nothing billed (cleaning removed — e.g. the guest stayed on — or never billed). */
+    zeroCost: number;
     perCheckoutByUnit: { unitId: string; label: string; perCheckout: number; samples: number }[];
   };
   /**

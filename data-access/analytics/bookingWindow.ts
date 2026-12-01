@@ -14,8 +14,10 @@
  *     gross profit = gross − OTA commission − payment fees − turnover cost
  *
  * where turnover cost is the cleaning + laundry + consumables billed for that
- * stay's checkout — the same per-booking contribution the Costs tab computes
- * (`channelProfit`). Monthly fixed costs (parking, subscriptions) do not depend
+ * stay — its checkout, plus any mid-stay or manual cleaning and the room it was
+ * moved out of, tied to it by the cleaning-event ledger — the same per-booking
+ * contribution the Costs tab computes (`channelProfit`); a checkout still to come
+ * is estimated (utils/turnoverAttribution.ts). Monthly fixed costs (parking, subscriptions) do not depend
  * on when a night was booked, so they are left out on purpose.
  *
  * ATTRIBUTION: two bases, both stated in the response.
@@ -34,9 +36,8 @@
  * later MODIFIED is replayed in its final shape.
  */
 import { sql } from 'drizzle-orm';
-import { ROOM_CLASSES, SELLABLE_UNITS, TURNOVER_COST_KEYS } from '@/data/analyticsConfig';
-import { computeVariableCosts } from '@/utils/variableCostsEngine';
-import { ROOM_TO_BEDS24_ID } from '@/utils/variableCostsShared';
+import { ROOM_CLASSES, SELLABLE_UNITS } from '@/data/analyticsConfig';
+import { stayTurnovers, type CostedCell } from '@/utils/turnoverAttribution';
 import type {
   BookingWindowBandRow,
   BookingWindowCancellations,
@@ -60,6 +61,7 @@ import {
   unitsInScope,
   type AnalyticsScope,
 } from './shared';
+import { readLedgerCostCells, turnoverCells } from './costCells';
 
 // ── Booking-window bands ─────────────────────────────────────────────────────
 
@@ -254,8 +256,9 @@ interface Row {
   cancelledValue: number | null;
   bookDow: number | null;
   bookHour: number | null;
-  /** Turnover cost billed for this room's checkout (imputed when not logged). */
+  /** Turnover cost of this booking-room (utils/turnoverAttribution: billed cells, estimated checkout if still to come). */
   turnover: number;
+  /** True when an estimated checkout is part of `turnover`. */
   turnoverImputed: boolean;
 }
 
@@ -665,88 +668,76 @@ async function readTrend(scope: AnalyticsScope): Promise<TrendDb[]> {
 
 // ── Turnover cost per booking-room ───────────────────────────────────────────
 
-const BEDS24_TO_ROOM: Record<string, string> = Object.fromEntries(
-  Object.entries(ROOM_TO_BEDS24_ID).map(([room, id]) => [id, room]),
-);
-
 /**
- * Attach the turnover cost of each booking-room's checkout.
+ * Attach each booking-room's turnover cost — the rule shared with the Rates and
+ * Costs tabs (utils/turnoverAttribution.ts):
  *
- * Same rule as the Costs tab: the cleaning + laundry + consumables cell logged
- * against (checkout date, room). A stay with no cell — a pre-Beds24 legacy stay,
- * a checkout still in the future, or a gap in the cleaning log — is charged its
- * class's average turnover per checkout instead of zero. Zero would make exactly
- * the stays nobody has costed yet look the most profitable, and the far-out bands
- * are full of future checkouts.
+ *   - a stay that has checked out carries exactly the cleaning + laundry +
+ *     consumables cells billed for it: its checkout, plus a mid-stay or manual
+ *     cleaning and the room it was moved out of, which the cleaning-event ledger
+ *     ties to it. The same cells Commission bills; zero when nothing was (the
+ *     guest stayed on, a cleaning never billed).
+ *   - a checkout still to come (or from before cost logging — pre-Beds24 legacy
+ *     stays) is charged its class's average logged checkout instead of zero. Zero
+ *     would make exactly the stays nobody can have costed yet look the most
+ *     profitable, and the far-out bands are full of future checkouts.
+ *
+ * Cancelled rows carry no turnover.
  */
 function attachTurnover(
   rows: RowDb[],
-  cells: Map<string, number> | null,
+  cells: CostedCell[] | null,
+  todayIso: string,
 ): { rows: Row[]; imputed: number; costed: number } {
-  const base = rows.map<Row>((r) => {
-    const key = `${r.check_out}|${r.room}`;
-    const cell = cells?.get(key);
-    return {
-      reservation: r.reservation_number,
-      room: r.room,
-      classId: r.class_id === '2kk' ? '2kk' : '1kk',
-      channel: r.channel ?? 'Unknown',
-      checkIn: r.check_in,
-      checkOut: r.check_out,
-      bookedOn: r.booked_on,
-      leadDays: Math.max(0, n(r.lead_days)),
-      span: n(r.span),
-      nightsInScope: n(r.nights_in_scope),
-      isCancelled: !!r.is_cancelled,
-      cancelClass: r.cancel_class,
-      cancelledOn: r.cancelled_on,
-      price: n(r.price),
-      commission: n(r.commission),
-      fee: n(r.fee),
-      cancelledValue: r.cancelled_value == null ? null : n(r.cancelled_value),
-      bookDow: r.book_dow == null ? null : n(r.book_dow),
-      bookHour: r.book_hour == null ? null : n(r.book_hour),
-      turnover: cell ?? 0,
-      turnoverImputed: cell == null,
-    };
-  });
+  const base = rows.map<Row>((r) => ({
+    reservation: r.reservation_number,
+    room: r.room,
+    classId: r.class_id === '2kk' ? '2kk' : '1kk',
+    channel: r.channel ?? 'Unknown',
+    checkIn: r.check_in,
+    checkOut: r.check_out,
+    bookedOn: r.booked_on,
+    leadDays: Math.max(0, n(r.lead_days)),
+    span: n(r.span),
+    nightsInScope: n(r.nights_in_scope),
+    isCancelled: !!r.is_cancelled,
+    cancelClass: r.cancel_class,
+    cancelledOn: r.cancelled_on,
+    price: n(r.price),
+    commission: n(r.commission),
+    fee: n(r.fee),
+    cancelledValue: r.cancelled_value == null ? null : n(r.cancelled_value),
+    bookDow: r.book_dow == null ? null : n(r.book_dow),
+    bookHour: r.book_hour == null ? null : n(r.book_hour),
+    turnover: 0,
+    turnoverImputed: false,
+  }));
 
   if (!cells) return { rows: base, imputed: 0, costed: 0 };
 
-  const avg = new Map<string, number>();
-  for (const cls of ['1kk', '2kk'] as const) {
-    const costed = base.filter((r) => !r.isCancelled && r.classId === cls && !r.turnoverImputed && r.turnover > 0);
-    avg.set(cls, mean(costed.map((r) => r.turnover)));
-  }
+  const stays = base
+    .filter((r) => !r.isCancelled)
+    .map((r) => ({ reservation: r.reservation, room: r.room, checkOut: r.checkOut, row: r }));
+  const { byStay } = stayTurnovers({ stays, cells, today: todayIso, groupOf: (s) => s.row.classId });
   let imputed = 0;
   let costed = 0;
-  for (const r of base) {
-    if (r.isCancelled) continue;
-    if (r.turnoverImputed || r.turnover <= 0) {
-      r.turnover = avg.get(r.classId) ?? 0;
-      r.turnoverImputed = true;
-      imputed += 1;
-    } else {
-      costed += 1;
-    }
+  for (const [s, t] of byStay) {
+    s.row.turnover = t.amount;
+    s.row.turnoverImputed = t.estimated;
+    if (t.estimated) imputed += 1;
+    else costed += 1;
   }
   return { rows: base, imputed, costed };
 }
 
-async function readTurnoverCells(scope: AnalyticsScope): Promise<Map<string, number> | null> {
-  const costs = await computeVariableCosts();
-  if (!costs) return null;
-  const cells = new Map<string, number>();
-  for (const [key, entry] of Object.entries(costs.byDateRoom)) {
-    const [date, roomId] = key.split('|');
-    const room = BEDS24_TO_ROOM[roomId ?? ''];
-    if (!date || !room) continue;
-    // Checkouts can fall a stay-length after the window ends.
-    if (date < scope.from) continue;
-    const total = TURNOVER_COST_KEYS.reduce((acc, k) => acc + (entry[k] ?? 0), 0);
-    cells.set(`${date}|${room}`, total);
-  }
-  return cells;
+/**
+ * Turnover cells (cleaning + laundry + consumables per date and room, tied to
+ * their booking by the ledger). Not clipped to the window: a stay's mid-stay
+ * cleaning can predate it, and the estimate needs to know when logging began.
+ */
+async function readTurnoverCells(): Promise<CostedCell[] | null> {
+  const read = await readLedgerCostCells();
+  return read ? turnoverCells(read.cells) : null;
 }
 
 // ── Assembly ─────────────────────────────────────────────────────────────────
@@ -1365,7 +1356,7 @@ export async function readBookingWindow(
     trend,
   ] = await Promise.all([
     readRows(scope),
-    readTurnoverCells(scope).catch(() => null),
+    readTurnoverCells().catch(() => null),
     readCurve(scope, todayIso),
     readCapacity(scope, todayIso),
     readCurve(historyScope, todayIso),
@@ -1378,7 +1369,7 @@ export async function readBookingWindow(
     readTrend(scope),
   ]);
 
-  const { rows, imputed, costed } = attachTurnover(rawRows, cells);
+  const { rows, imputed, costed } = attachTurnover(rawRows, cells, todayIso);
 
   const ctx = {
     curve,

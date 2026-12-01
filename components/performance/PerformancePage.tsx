@@ -23,9 +23,6 @@ import { can, type Role } from "@/utils/roles";
 export default function PerformancePage() {
   const [reservations, setReservations] = useState<Reservation[]>([]);
   const [variableCosts, setVariableCosts] = useState<VariableCostsLookup>({});
-  const [variableCostsByReservation, setVariableCostsByReservation] = useState<
-    VariableCostsResponse['byReservation']
-  >({});
   const [subscriptionItems, setSubscriptionItems] = useState<
     VariableCostsResponse['subscriptionItems']
   >([]);
@@ -57,14 +54,12 @@ export default function PerformancePage() {
         // Back-compat: older deployments returned the lookup directly.
         if (body && typeof body === 'object' && 'byDateRoom' in body) {
           setVariableCosts((body as VariableCostsResponse).byDateRoom);
-          setVariableCostsByReservation((body as VariableCostsResponse).byReservation ?? {});
           setSubscriptionItems((body as VariableCostsResponse).subscriptionItems ?? []);
           setManualCleaningKeys((body as VariableCostsResponse).manualCleaningKeys ?? []);
           setNoLaundryKeys((body as VariableCostsResponse).noLaundryKeys ?? []);
           setDismissedCleaningKeys((body as VariableCostsResponse).dismissedCleaningKeys ?? []);
         } else {
           setVariableCosts(body as VariableCostsLookup);
-          setVariableCostsByReservation({});
           setSubscriptionItems([]);
           setManualCleaningKeys([]);
           setNoLaundryKeys([]);
@@ -266,7 +261,6 @@ export default function PerformancePage() {
             reservations={filteredReservations}
             dateRange={dateRange}
             variableCosts={variableCosts}
-            variableCostsByReservation={variableCostsByReservation}
             subscriptionItems={subscriptionItems}
             manualCleaningKeys={manualCleaningKeys}
             noLaundryKeys={noLaundryKeys}

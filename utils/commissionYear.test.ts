@@ -63,7 +63,6 @@ const SUBSCRIPTIONS = [
 function bundle(over: Partial<VariableCostBundle> = {}): VariableCostBundle {
   return {
     byDateRoom: {},
-    byReservation: {},
     subscriptionItems: SUBSCRIPTIONS,
     manualCleaningKeys: [],
     noLaundryKeys: [],
@@ -74,7 +73,7 @@ function bundle(over: Partial<VariableCostBundle> = {}): VariableCostBundle {
 
 describe('subscription itemisation', () => {
   it('splits the subscriptions total into one line per cleaning-app item', () => {
-    const t = computeGrossProfit([], { start: '2026-08-01', end: '2026-08-31' }, {}, {}, SUBSCRIPTIONS, [], [], [], ['K.102']);
+    const t = computeGrossProfit([], { start: '2026-08-01', end: '2026-08-31' }, {}, SUBSCRIPTIONS, [], [], [], ['K.102']);
     expect(t.subscriptions).toBe(491 + 3025);
     expect(t.subscriptionBreakdown).toEqual([
       { id: 'internet-tv', label: 'Internet + TV', amount: 491 },
@@ -86,7 +85,7 @@ describe('subscription itemisation', () => {
 
   it('omits an item that is not yet active in the period', () => {
     // Parking starts 2026-08 — July must not show it at all, not even as a zero.
-    const t = computeGrossProfit([], { start: '2026-07-01', end: '2026-07-31' }, {}, {}, SUBSCRIPTIONS, [], [], [], ['K.102']);
+    const t = computeGrossProfit([], { start: '2026-07-01', end: '2026-07-31' }, {}, SUBSCRIPTIONS, [], [], [], ['K.102']);
     expect(t.subscriptions).toBe(491);
     expect(t.subscriptionBreakdown.map((l) => l.id)).toEqual(['internet-tv']);
   });

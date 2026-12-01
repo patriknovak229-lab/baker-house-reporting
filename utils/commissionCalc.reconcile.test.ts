@@ -56,7 +56,6 @@ function costs(cleaningKeys: string[]): VariableCostBundle {
     byDateRoom: Object.fromEntries(
       cleaningKeys.map((k) => [k, { cleaning: 500, laundry: 0, consumables: 0, wearTear: 0, misc: 0 }]),
     ),
-    byReservation: {},
     subscriptionItems: [],
     manualCleaningKeys: [],
     noLaundryKeys: [],

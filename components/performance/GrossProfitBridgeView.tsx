@@ -12,14 +12,13 @@ import {
 } from "recharts";
 import type { Reservation, Room } from "@/types/reservation";
 import type { DateRange } from "@/utils/periodUtils";
-import type { VariableCostEntry, VariableCostsLookup, SubscriptionItem } from "@/utils/variableCostsShared";
+import type { VariableCostsLookup, SubscriptionItem } from "@/utils/variableCostsShared";
 import { computeGrossProfit } from "@/utils/grossProfit";
 
 interface Props {
   reservations: Reservation[];
   dateRange: DateRange;
   variableCosts: VariableCostsLookup;
-  variableCostsByReservation?: Record<string, VariableCostEntry>;
   /** Raw subscription items with effective dates. Each (item × room)
    *  contributes monthlyAmount × months-active-in-range. */
   subscriptionItems?: SubscriptionItem[];
@@ -79,7 +78,6 @@ export default function GrossProfitBridgeView({
   reservations,
   dateRange,
   variableCosts,
-  variableCostsByReservation = {},
   subscriptionItems = [],
   manualCleaningKeys = [],
   noLaundryKeys = [],
@@ -99,7 +97,6 @@ export default function GrossProfitBridgeView({
     reservations,
     dateRange,
     variableCosts,
-    variableCostsByReservation,
     subscriptionItems,
     manualCleaningKeys,
     noLaundryKeys,

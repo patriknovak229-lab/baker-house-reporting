@@ -20,13 +20,13 @@
  * from the other tabs.
  */
 import { sql } from 'drizzle-orm';
-import { CONFIGURED_FAR_OUT_PREMIUM, RATE_PLAN_LADDER, TURNOVER_COST_KEYS } from '@/data/analyticsConfig';
+import { CONFIGURED_FAR_OUT_PREMIUM, RATE_PLAN_LADDER } from '@/data/analyticsConfig';
 import type { RatesResponse } from '@/utils/analyticsTypes';
 import { buildRatesResponse, type RateBookingInput, type RateNightInput } from '@/utils/ratesAnalysis';
 import { originalNightly } from '@/utils/rateDescription';
 import { RATE_TYPE_LAUNCH_DATE } from '@/utils/rateType';
-import { ROOM_TO_BEDS24_ID } from '@/utils/variableCostsShared';
-import { computeVariableCosts } from '@/utils/variableCostsEngine';
+import type { CostedCell } from '@/utils/turnoverAttribution';
+import { readLedgerCostCells, turnoverCells } from './costCells';
 import {
   baseCtes,
   LEAD_BUCKETS,
@@ -36,10 +36,6 @@ import {
   roomFilter,
   type AnalyticsScope,
 } from './shared';
-
-const BEDS24_TO_ROOM: Record<string, string> = Object.fromEntries(
-  Object.entries(ROOM_TO_BEDS24_ID).map(([room, id]) => [id, room]),
-);
 
 interface NightRow {
   reservation_number: string;
@@ -199,22 +195,14 @@ async function readAvailable(scope: AnalyticsScope): Promise<{ room: string; sta
 }
 
 /**
- * Turnover cost per (checkout date, room) — cleaning + laundry + consumables,
- * the costs charged once per stay. Same cells and keys the Costs tab uses for
- * its per-booking contribution, so the two tabs agree on what a stay cost.
+ * Turnover cost cells — cleaning + laundry + consumables per (date, room), each
+ * tied to its booking by the cleaning-event ledger. The same cells Commission
+ * and the Costs tab bill; which stay each belongs to is decided in
+ * utils/turnoverAttribution.ts.
  */
-async function readTurnover(): Promise<Map<string, number> | null> {
-  const costs = await computeVariableCosts();
-  if (!costs) return null;
-  const out = new Map<string, number>();
-  for (const [key, entry] of Object.entries(costs.byDateRoom)) {
-    const [date, roomId] = key.split('|');
-    const room = roomId ? BEDS24_TO_ROOM[roomId] : undefined;
-    if (!date || !room) continue;
-    const total = TURNOVER_COST_KEYS.reduce((acc, k) => acc + (entry[k] ?? 0), 0);
-    if (total > 0) out.set(`${date}|${room}`, total);
-  }
-  return out;
+async function readTurnover(): Promise<CostedCell[] | null> {
+  const read = await readLedgerCostCells();
+  return read ? turnoverCells(read.cells) : null;
 }
 
 export async function readRates(scope: AnalyticsScope, todayIso: string): Promise<RatesResponse> {
@@ -235,7 +223,7 @@ export async function readRates(scope: AnalyticsScope, todayIso: string): Promis
     nights,
     bookings,
     available,
-    turnoverByCheckout: turnover,
+    turnoverCells: turnover,
     leadBuckets: LEAD_BUCKETS,
     losBuckets: LOS_BUCKETS,
     farOut: CONFIGURED_FAR_OUT_PREMIUM,

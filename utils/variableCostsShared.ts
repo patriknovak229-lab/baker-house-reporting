@@ -72,14 +72,15 @@ export interface VariableCostEntry {
   miscUnits?: number;
 }
 
-// ── Response type: a flat map by "date|roomId" (legacy) + a byReservation
-//     map. Entries that carry a reservationNumber land in byReservation;
-//     entries without one fall back to byDateRoom so they still surface.
+// ── Response type: a flat map by "date|roomId" — every cost lands on its
+//     cell, a reservation-linked manual cleaning included (since 2026-12).
 //     Subscriptions are recurring monthly costs not tied to a date — exposed
 //     separately so the bridge can scale them by months-in-period.
 export type VariableCostsLookup = Record<string, VariableCostEntry>;
 export interface VariableCostsResponse {
   byDateRoom: VariableCostsLookup;
+  /** Always empty since 2026-12 (every cost lands on its date|room cell); kept
+   *  so the /api/variable-costs shape and saved engine snapshots stay stable. */
   byReservation: Record<string, VariableCostEntry>;
   /** Subscriptions: monthlyAmount per Beds24 roomId (sum across line items)
    *  — legacy snapshot, ignores effective dates. Callers that need

@@ -148,7 +148,8 @@ seasonality.
   that caused it. A cost with no checkout behind it (a manual cleaning, the
   vacated room of a mid-stay move) and every wear & tear / misc incident stays
   on its own (room, date). Leaving turnovers on the checkout date would make a
-  week-long stay's month look free.
+  week-long stay's month look free. So months here differ from Commission's
+  checkout-date months by design, but nothing is lost — see §13.
 - **GP only covers nights already slept, from the month cost logging began
   (March 2026).** Earlier nights would read as free, and future checkouts are
   not fully costed yet.
@@ -185,13 +186,14 @@ re-sold, which channels work, and when should each month's promo be live. Every
 view is split 1KK / 2KK (`ROOM_CLASSES`), with All units alongside.
 
 - **Yardstick: gross profit per night** = net sales − the stay's turnover cost
-  (cleaning + laundry + consumables billed at its checkout, the Costs tab's
-  `channelProfit` rule). Wear & tear and misc incidents are not tied to a booking,
+  (cleaning + laundry + consumables billed for the stay — checkout, mid-stay and
+  manual cleanings, the room it was moved out of; the Costs tab's `channelProfit`
+  rule, §13). Wear & tear and misc incidents are not tied to a booking,
   so they are left out here — GP per sellable night reads slightly higher than on
-  the Occupancy tab, which deducts them. A stay with no cost cell (pre-Beds24
-  legacy, pre-March 2026, or a checkout still ahead) is charged its class's average
-  turnover per checkout rather than zero; zero would flatter exactly the far-out
-  bands, which are full of future checkouts.
+  the Occupancy tab, which deducts them. Only a checkout still ahead, or one from
+  before cost logging (pre-Beds24 legacy, pre-March 2026), is charged its class's
+  average logged checkout; zero would flatter exactly the far-out bands, which are
+  full of future checkouts. A past checkout with nothing billed stays at zero.
 - **Bands follow the pricing levers**: 0–3, 4–7, 8–14 (Booking Last-minute Deal
   ends), 15–29 (Early Booker starts), 30–59 (PriceLabs ramp starts for Urban),
   60–89 (ramp starts for Deluxe/O.308), 90+.
@@ -251,6 +253,7 @@ data-access/analytics/
   bookingWindow.ts                   lead time, booking curve, cancellations
   rates.ts                           Rates reads (nights, bookings, capacity, turnover) → engine
   costs.ts                           commission, operating cost, unit economics
+  costCells.ts                       cost engine cells + the booking the cleaning-event ledger ties each to
   market.ts                          MPI + market series (reads the snapshot)
   marketRefresh.ts                   the only caller of PriceLabs
   marketTypes.ts                     server-only import seam for the client
@@ -258,6 +261,7 @@ data-access/analytics/
   webFunnelSync.ts                   rental-site Redis → Postgres copy, GA4 → Postgres
 utils/webFunnel.ts                   Redis contract, parsing, funnel maths (client-safe)
 utils/ratesAnalysis.ts               Rates engine: GP by plan/promo/channel, resale, per class (pure, tested)
+utils/turnoverAttribution.ts         which stay a cost cell belongs to; actual vs estimated turnover (pure, tested)
 utils/rateDescription.ts             Beds24 rateDescription → plan, promotion, Genius, cancelled value
 utils/ga4.ts                         GA4 Data API client — READ-ONLY, server only
 lib/db/schema/webFunnel.ts           web_funnel_daily / web_funnel_searches / web_traffic_daily
@@ -637,11 +641,14 @@ one sold in. The tab opens on a 1KK | 2KK | both table; every card below follows
 a class switch (default 1KK).
 
 **Gross profit** on this tab = gross − OTA commission − payment fees − the stay's
-**turnover** cost (cleaning + laundry + consumables, logged at checkout, spread
-over its nights). Subscriptions and wear & tear are the same whichever rate sold
-the night, so they stay on the Costs tab. Stays with no logged checkout (future,
-legacy, unlogged — 29 of 448 on 2026-10-27) use their unit's average turnover:
-Urban 823 Kč, Deluxe 866 Kč, K.201 1 351 Kč, O.308 1 367 Kč per checkout.
+**turnover** cost (cleaning + laundry + consumables billed for the stay — at
+checkout, mid-stay, or in the room it was moved out of — spread over its nights;
+§13). Subscriptions and wear & tear are the same whichever rate sold
+the night, so they stay on the Costs tab. Only stays that have not checked out yet,
+or checked out before cost logging began (pre-Beds24), use their unit's average
+logged checkout (on 2026-10-27: Urban 823 Kč, Deluxe 866 Kč, K.201 1 351 Kč,
+O.308 1 367 Kč). Until 2026-12 every past stay without a logged checkout cell was
+averaged too, and mid-stay / manual cleanings were dropped.
 
 ### How it is computed
 
@@ -802,3 +809,65 @@ Files: `utils/apartmentPerformance.ts` (pure engine + tests),
 `data-access/analytics/performance.ts` (loader), `data-access/apartmentInvestments.ts`,
 `app/api/analytics/performance/{route.ts,investments/route.ts}`,
 `components/analytics/PerformanceSection.tsx`.
+
+## 13. Cleaning & laundry cost — one rule on every tab (2026-12)
+
+Patrik's rule (2026-12-01): every cost is counted the same everywhere, and
+nothing is recalculated behind his back. The cost **amounts** come from one
+place — `utils/variableCostsEngine.ts`, which prices cleaning + laundry only on
+**active** events of the cleaning app's ledger `cleaning.cleaning_events`
+(removed cleanings keep their reason there) at the price frozen on each row.
+Its output is one cell per (date, room). No Analytics tab re-prices a cell; the
+tabs differ only in which stay a cell is charged to and in what period it shows.
+
+**Which stay a cell belongs to** (`utils/turnoverAttribution.ts`, tested):
+1. The ledger names the booking (`reservation_number`; a multi-apartment
+   booking's sub-booking is resolved to its archived master via
+   `raw._linkedBookingIds` in `readActiveCleaningEventBookingsPg`) → that stay,
+   its row in the same room, else its only row (the room a guest was moved out
+   of). Authoritative: a cell tied to a booking outside the list is not re-routed.
+2. No booking on the ledger (consumables-only cell, manual cleaning tied to no
+   stay, ledger unreadable) → the stay checking out of that room that day.
+3. Otherwise no stay.
+
+| Tab | Period basis | What a stay / month is charged |
+| --- | --- | --- |
+| Commission, Apartment performance, Performance | checkout (cell) date | every cell in the month and room — the reference |
+| Costs & commissions | checkout (cell) date | no channel filter: exactly the reference cells. Channel filter: a stay's cleaning, laundry and consumables count under its own channel; room costs (wear & tear, misc, subscriptions, turnover tied to no stay) are shared by nights sold — see below. Per-booking economics (`losEconomics`, `channelProfit`): all the stay's cells, turnover only |
+| Rates, Booking window | stay nights | a stay that has checked out: exactly its cells (checkout + mid-stay + manual + vacated room) dated before today, zero when nothing was billed. A checkout today or later, or before cost logging began (March 2026): those cells + its unit's (Rates) / class's (Booking window) average logged checkout |
+| Occupancy | stay nights | checkout turnover spread over the stay's nights; cells with no checkout behind them and wear & tear / misc on their own date |
+
+**Room costs under a channel filter are shared by nights sold** (Patrik's
+choice, 2026-12-01). Wear & tear, misc, subscriptions and turnover tied to no
+stay belong to the apartment, not to a booking. Each room's month of them is
+split between channels by the nights each sold in that room that month
+(`nightShareOf`); a room-month that sold nothing falls back to the month across
+all rooms, then the window. The shares add up to 1, so the channels always add
+up to the unfiltered total. Mar–Nov 2026, Booking.com: 140 257 of 180 370 Kč of
+room costs. (The first version left them out under a filter, which made every
+channel's gross profit look higher than the business earns.)
+
+**What changed (2026-12):** Rates and Booking window used to top every past stay
+without a checkout cell (or with a zero one) up to an average — including stays
+whose cleaning the ledger removed on purpose (guest stayed on) — and dropped
+mid-stay, manual and moved-out-of cells entirely. The Costs tab filtered revenue
+by channel but charged every cost against it.
+
+**Proof:** `npx tsx scripts/verify/analytics-cost-parity.ts 2026` (read-only;
+exit 1 on any difference). On 2026-12-01:
+- per apartment and closed month (Jan–Nov 2026), cleaning + laundry identical in
+  Commission (unpooled `roomsGrossProfit`), Apartment performance and the Costs
+  tab — 77 of 77;
+- channel filter: Σ over channels = unfiltered for every cost line (Jan–Nov:
+  cleaning 283 050, laundry 128 648, consumables 116 330, wear & tear 25 548,
+  misc 19 747, subscriptions 171 463 Kč) — nothing lost or doubled;
+- Occupancy, Mar–Nov 2026: stay-night costs 575 535.50 = checkout-date costs
+  573 323 − 1 825 (turnover of stays checking out in the period that falls on
+  nights before it) + 4 037.50 (stays checking out after it, nights inside it).
+  Per month the two differ by up to ±2 400 Kč — that is the spread, not a loss.
+- `scripts/verify/cost-engine-snapshot.ts compare`: 0 engine differences.
+
+The dead `byReservation` path is gone from `computeGrossProfit` and
+`cleaningEventsForUnit` (the engine has not filled it since `61b6116`); the API
+field stays, always empty.
+

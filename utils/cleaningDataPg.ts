@@ -169,6 +169,41 @@ export async function readActiveCleaningEventKeysPg(): Promise<Set<string> | nul
   return new Set(rows.map((r) => `${r.date}|${r.room_id}`));
 }
 
+/**
+ * The booking each ACTIVE cleaning event belongs to: "date|roomId" → this
+ * app's reservation number (null for a manual cleaning tied to no stay).
+ * Returns null while the ledger is empty.
+ *
+ * This is what lets Analytics attach a cleaning that is NOT on its booking's
+ * checkout date — a mid-stay cleaning, a manual cleaning, the room a guest was
+ * moved out of — to the stay that caused it, instead of dropping it.
+ *
+ * The cleaning app records the Beds24 booking of the ROOM it cleaned. For a
+ * multi-apartment booking that is the room's own sub-booking (BH-87082815),
+ * while this app archives the group once under its master (BH-87082813, with
+ * the sub-booking ids in `raw._linkedBookingIds`) — so the id is resolved to
+ * the archived reservation here, in the one query.
+ */
+export async function readActiveCleaningEventBookingsPg(): Promise<Map<string, string | null> | null> {
+  const res = await db.execute(sql`
+    SELECT e.date::text AS date, e.room_id,
+      COALESCE(
+        (SELECT b.reservation_number FROM public.bookings_mirror b
+          WHERE b.reservation_number = e.reservation_number LIMIT 1),
+        (SELECT b.reservation_number FROM public.bookings_mirror b
+          WHERE jsonb_typeof(b.raw -> '_linkedBookingIds') = 'array'
+            AND b.raw -> '_linkedBookingIds' @> to_jsonb(substring(e.reservation_number FROM '^BH-([0-9]+)$')::bigint)
+          LIMIT 1),
+        e.reservation_number
+      ) AS reservation_number
+    FROM cleaning.cleaning_events e
+    WHERE e.status = 'active'
+  `);
+  const rows = rowsOf<{ date: string; room_id: string; reservation_number: string | null }>(res);
+  if (rows.length === 0) return null;
+  return new Map(rows.map((r) => [`${r.date}|${r.room_id}`, r.reservation_number ?? null]));
+}
+
 // ── Cost logs moved out of Redis (2026-12) ───────────────────────────────────
 // Each table keeps the cleaning app's original object in `data`, so these
 // return exactly what the Redis keys held.

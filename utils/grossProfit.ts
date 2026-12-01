@@ -21,13 +21,12 @@ import { getNightsInPeriod } from '@/utils/periodUtils';
 import { countsInRevenue, reservationRevenue, revenueShareInPeriod } from '@/utils/reservationRevenue';
 import type { DateRange } from '@/utils/periodUtils';
 import type {
-  VariableCostEntry,
   VariableCostsLookup,
   SubscriptionItem,
   SubscriptionLine,
 } from '@/utils/variableCostsShared';
 import { ROOM_TO_BEDS24_ID } from '@/utils/variableCostsShared';
-import { isFinalSegmentPiece, isRepeatSegmentPiece } from "@/utils/roomSegments";
+import { isRepeatSegmentPiece } from "@/utils/roomSegments";
 
 /** Count distinct calendar months in inclusive [from, to] that overlap
  *  with a subscription's active window. Mirrors cleaning-types.ts. */
@@ -106,7 +105,6 @@ export function computeGrossProfit(
   reservations: Reservation[],
   dateRange: DateRange,
   variableCosts: VariableCostsLookup,
-  byReservation: Record<string, VariableCostEntry>,
   subscriptionItems: SubscriptionItem[],
   manualCleaningKeys: string[],
   noLaundryKeys: string[],
@@ -218,28 +216,6 @@ export function computeGrossProfit(
     wearTearUnitCount += v.wearTearUnits ?? 0;
     miscUnitCount += v.miscUnits ?? 0;
   }
-  // Per-reservation entries — only count those tied to reservations whose
-  // checkOut falls in the period AND whose room is in scope.
-  for (const r of reservations) {
-    if (r.paymentStatus === 'Refunded' || r.isCancelled) continue;
-    if (r.checkOutDate < dateRange.start || r.checkOutDate > dateRange.end) continue;
-    if (selectedRooms && !selectedRooms.includes(r.room)) continue;
-    // Mid-stay move: the reservation's own costs go with its real checkout.
-    if (!isFinalSegmentPiece(r)) continue;
-    const res = byReservation[r.reservationNumber];
-    if (!res) continue;
-    cleaning += res.cleaning;
-    laundry += res.laundry;
-    consumables += res.consumables;
-    wearTear += res.wearTear ?? 0;
-    misc += res.misc ?? 0;
-    if (res.cleaning > 0) cleaningCount += 1;
-    if (res.laundry > 0) laundryCount += 1;
-    consumableUnitCount += res.consumableUnits ?? 0;
-    wearTearUnitCount += res.wearTearUnits ?? 0;
-    miscUnitCount += res.miscUnits ?? 0;
-  }
-
   // ── Subscriptions: per-item per-room months-active-in-range × monthlyAmount
   let subscriptions = 0;
   const subscriptionBreakdown: SubscriptionLine[] = [];

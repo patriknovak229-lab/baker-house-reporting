@@ -61,7 +61,6 @@ async function main() {
     fixtureBookings(year),
     {
       byDateRoom: costs.byDateRoom,
-      byReservation: costs.byReservation,
       subscriptionItems: costs.subscriptionItems,
       manualCleaningKeys: costs.manualCleaningKeys,
       noLaundryKeys: costs.noLaundryKeys,

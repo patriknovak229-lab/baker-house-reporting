@@ -162,7 +162,6 @@ export async function loadCostBundle(): Promise<VariableCostBundle> {
   if (!costs) throw new Error('Variable costs unavailable (Redis not configured)');
   return {
     byDateRoom: costs.byDateRoom,
-    byReservation: costs.byReservation ?? {},
     subscriptionItems: costs.subscriptionItems ?? [],
     manualCleaningKeys: costs.manualCleaningKeys ?? [],
     noLaundryKeys: costs.noLaundryKeys ?? [],
@@ -266,7 +265,7 @@ export function buildPerformanceData(input: {
       const range = monthRange(month);
       const scoped = slot.list.filter((r) => hasRevenueInPeriod(r, range));
       return {
-        ...figuresFromTotals(computeGrossProfit(scoped, range, {}, {}, [], [], [], [])),
+        ...figuresFromTotals(computeGrossProfit(scoped, range, {}, [], [], [], [])),
         month,
         // Live revenue on bookings that exist; it only has to be a finished month.
         reliable: month <= throughMonth,

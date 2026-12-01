@@ -1386,10 +1386,11 @@ function Footnote({ data }: { data: RatesResponse }) {
     <div className="text-[11px] text-gray-400 leading-relaxed px-1">
       {c.available ? (
         <>
-          Turnover cost: {num(c.actual)} stays use the cleaning, laundry and consumables logged at their
-          checkout; {num(c.estimated)}{' '}
-          (not checked out yet, pre-Beds24, or unlogged) use their unit&apos;s
-          average —{' '}
+          Turnover cost: {num(c.actual)} stays that have checked out carry exactly the cleaning, laundry and
+          consumables billed for them — at checkout, mid-stay, or in the room they were moved out of — the
+          same amounts as Commission
+          {c.zeroCost > 0 && <> ({num(c.zeroCost)} with nothing billed, e.g. the guest stayed on)</>};{' '}
+          {num(c.estimated)} (not checked out yet, or pre-Beds24) use their unit&apos;s average —{' '}
           {c.perCheckoutByUnit.map((u, i) => (
             <span key={u.unitId}>
               {i > 0 && ', '}

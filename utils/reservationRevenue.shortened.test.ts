@@ -221,7 +221,6 @@ describe("shortened stay — split pieces", () => {
 describe("shortened stay — owner settlement", () => {
   const costs: VariableCostBundle = {
     byDateRoom: {},
-    byReservation: {},
     subscriptionItems: [],
     manualCleaningKeys: [],
     noLaundryKeys: [],

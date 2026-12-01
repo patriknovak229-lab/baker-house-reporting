@@ -264,6 +264,15 @@ export function buildOccupancyModel(input: OccupancyModelInput): OccupancyModel 
   // to a stay its turnover does cost.
   const costsFrom = firstCost ? `${firstCost.slice(0, 7)}-01` : null;
 
+  // Turnover is spread over the nights of the stay it paid for, so a month here
+  // differs from the checkout-date months of Commission / the Costs tab by
+  // design. Nothing is lost or counted twice: over any closed period from
+  // `costsFrom`, these stay costs = the checkout-date costs (cleaning, laundry,
+  // consumables, wear & tear, misc) − the turnover of stays checking out inside
+  // the period that falls on nights before it + the turnover of stays checking
+  // out after it that falls on nights inside it. Proven on live data by
+  // scripts/verify/analytics-cost-parity.ts (Mar–Nov 2026: −1 825 / +4 037.50 Kč).
+
   /** This night's share of its own booking's checkout turnover. */
   const turnoverShare = (n: ModelNight): number => {
     const cell = costByKey.get(`${n.checkOut}|${n.stayRoom}`);

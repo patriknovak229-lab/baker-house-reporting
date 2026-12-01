@@ -20,6 +20,18 @@
  * ATTRIBUTION: stay basis for revenue and commission (matching the Overview and
  * the Performance tab), checkout-date basis for turnover costs — which is how the
  * cleaning app bills them and how `utils/grossProfit.ts` already reads them.
+ * With no channel filter the cost side is exactly the cells Commission and
+ * Apartment performance sum (same engine, same date|room cells).
+ *
+ * CHANNEL FILTER: revenue is filtered by the booking's channel, so costs must
+ * be too. Each cell's cleaning, laundry and consumables are tied to the stay that
+ * caused them (cleaning-event ledger, else the checkout on that date —
+ * utils/turnoverAttribution.ts) and count only when that stay is on a selected
+ * channel. Costs of the room itself — wear & tear, misc, subscriptions, and
+ * turnover tied to no stay — are SHARED BY NIGHTS SOLD (Patrik's choice,
+ * 2026-12-01): each room's month goes to the channels in proportion to the
+ * nights they sold in that room that month. So the channels always add up to
+ * the unfiltered total, every koruna on exactly one channel.
  */
 import { sql } from 'drizzle-orm';
 import {
@@ -27,8 +39,8 @@ import {
   TURNOVER_COST_KEYS,
 } from '@/data/analyticsConfig';
 import { subscriptionMonthsInRange } from '@/utils/grossProfit';
+import { nightShareOf, stayMatcher } from '@/utils/turnoverAttribution';
 import { ROOM_TO_BEDS24_ID } from '@/utils/variableCostsShared';
-import { computeVariableCosts } from '@/utils/variableCostsEngine';
 import type { VariableCostsResponse } from '@/utils/variableCostsShared';
 import {
   VARIABLE_COST_KEYS,
@@ -53,6 +65,7 @@ import {
   roomFilter,
   type AnalyticsScope,
 } from './shared';
+import { readLedgerCostCells, type LedgerCostCell } from './costCells';
 
 const BEDS24_TO_ROOM: Record<string, string> = Object.fromEntries(
   Object.entries(ROOM_TO_BEDS24_ID).map(([room, id]) => [id, room]),
@@ -72,43 +85,111 @@ function sumCosts(totals: VariableCostTotals): number {
 
 // ── Cost cells, scoped ───────────────────────────────────────────────────────
 
-interface CostCell {
-  date: string;
-  room: string;
-  cleaning: number;
-  laundry: number;
-  consumables: number;
-  wearTear: number;
-  misc: number;
-}
+type CostCell = LedgerCostCell;
+
+const turnoverOf = (c: Pick<CostCell, 'cleaning' | 'laundry' | 'consumables'>): number =>
+  TURNOVER_COST_KEYS.reduce((acc, key) => acc + (c[key] ?? 0), 0);
 
 /**
- * Flatten the engine's `date|beds24RoomId` map into scoped, room-named cells.
+ * The engine's cells inside the window and room filter.
  *
  * Cells for rooms outside the filter, or dates outside the window, are dropped
  * here so no downstream total can accidentally include them.
  */
-function scopedCostCells(costs: VariableCostsResponse, scope: AnalyticsScope): CostCell[] {
+function scopedCostCells(cells: readonly LedgerCostCell[], scope: AnalyticsScope): CostCell[] {
   const roomFilterSet = scope.rooms.length > 0 ? new Set(scope.rooms) : null;
-  const cells: CostCell[] = [];
-  for (const [key, entry] of Object.entries(costs.byDateRoom)) {
-    const [date, roomId] = key.split('|');
-    if (!date || !roomId) continue;
-    if (date < scope.from || date > scope.to) continue;
-    const room = BEDS24_TO_ROOM[roomId];
-    if (!room) continue;
-    if (roomFilterSet && !roomFilterSet.has(room)) continue;
-    cells.push({
-      date,
-      room,
-      cleaning: entry.cleaning ?? 0,
-      laundry: entry.laundry ?? 0,
-      consumables: entry.consumables ?? 0,
-      wearTear: entry.wearTear ?? 0,
-      misc: entry.misc ?? 0,
-    });
+  return cells.filter(
+    (c) => c.date >= scope.from && c.date <= scope.to && (!roomFilterSet || roomFilterSet.has(c.room)),
+  );
+}
+
+// ── Channel filter: room costs shared by nights sold ─────────────────────────
+
+interface NightsByChannelRow {
+  room: string;
+  month: string;
+  channel: string | null;
+  nights: number;
+}
+
+/**
+ * Sold nights per room, month and channel inside the window — ALL channels,
+ * room filter applied. The denominator a room's costs are shared on.
+ */
+async function readNightsByRoomMonthChannel(scope: AnalyticsScope): Promise<NightsByChannelRow[]> {
+  return query<NightsByChannelRow>(sql`
+    ${baseCtes(scope)}
+    SELECT nights.room, to_char(nights.stay_date, 'YYYY-MM') AS month, nights.channel, COUNT(*)::int AS nights
+    FROM nights
+    WHERE nights.stay_date BETWEEN ${scope.from}::date AND ${scope.to}::date
+      AND ${roomFilter(sql`nights.room`, scope)}
+    GROUP BY 1, 2, 3
+  `);
+}
+
+/** Room costs under a channel filter, for the note. */
+interface SharedRoomCosts {
+  /** Room costs in the window before sharing (wear & tear, misc, no-stay turnover, subscriptions). */
+  total: number;
+  /** The part the selected channels carry. */
+  carried: number;
+}
+
+/**
+ * The cells as a channel filter sees them. Turnover tied to a stay counts in
+ * full when the stay is on a selected channel, not at all otherwise. Wear &
+ * tear, misc and turnover tied to no stay are scaled by `shareOf(room, month)`.
+ * `stays` is every stay checking out from the window start on, ALL channels and
+ * rooms: a cell's stay may sit in a room outside the filter (the room a guest
+ * was moved out of).
+ */
+function channelScopedCells(
+  cells: readonly CostCell[],
+  stays: readonly StayChannelRef[],
+  channels: readonly string[],
+  shareOf: (room: string, month: string) => number,
+): { cells: CostCell[]; shared: SharedRoomCosts } {
+  const match = stayMatcher(stays);
+  const wanted = new Set(channels);
+  const out: CostCell[] = [];
+  const shared: SharedRoomCosts = { total: 0, carried: 0 };
+  for (const cell of cells) {
+    const share = shareOf(cell.room, cell.date.slice(0, 7));
+    const turnover = turnoverOf(cell);
+    const stay = turnover !== 0 ? match(cell) : null;
+    const roomCost = cell.wearTear + cell.misc + (turnover !== 0 && !stay ? turnover : 0);
+    shared.total += roomCost;
+    shared.carried += roomCost * share;
+    const turnoverFactor = turnover === 0 ? 0 : stay ? (wanted.has(stay.channel) ? 1 : 0) : share;
+    const next: CostCell = {
+      ...cell,
+      cleaning: cell.cleaning * turnoverFactor,
+      laundry: cell.laundry * turnoverFactor,
+      consumables: cell.consumables * turnoverFactor,
+      wearTear: cell.wearTear * share,
+      misc: cell.misc * share,
+    };
+    if (turnoverOf(next) + next.wearTear + next.misc !== 0) out.push(next);
   }
-  return cells;
+  return { cells: out, shared };
+}
+
+/** Whole months from `from` to `to` (YYYY-MM). */
+function monthsOf(from: string, to: string): string[] {
+  const out: string[] = [];
+  let [y, m] = from.slice(0, 7).split('-').map(Number);
+  const end = to.slice(0, 7);
+  for (;;) {
+    const ym = `${y}-${String(m).padStart(2, '0')}`;
+    if (ym > end) break;
+    out.push(ym);
+    m += 1;
+    if (m > 12) {
+      m = 1;
+      y += 1;
+    }
+  }
+  return out;
 }
 
 /**
@@ -270,6 +351,35 @@ async function readCheckoutBookings(scope: AnalyticsScope): Promise<CheckoutBook
       AND ${roomFilter(sql`alloc.room`, scope)}
       AND ${channelFilter(sql`alloc.channel`, scope)}
   `);
+}
+
+interface StayChannelRef {
+  reservation: string;
+  channel: string;
+  room: string;
+  checkOut: string;
+}
+
+/**
+ * Every live stay checking out from the window start on — all channels and
+ * rooms — so a cost cell can be traced to its stay's channel.
+ */
+async function readStayChannels(scope: AnalyticsScope): Promise<StayChannelRef[]> {
+  const rows = await query<{ reservation_number: string; channel: string; room: string; check_out_date: string }>(sql`
+    ${baseCtes(scope)}
+    SELECT alloc.reservation_number, alloc.channel, alloc.room, alloc.check_out_date::text AS check_out_date
+    FROM alloc
+    WHERE alloc.is_cancelled = false
+      AND alloc.is_blackout  = false
+      AND alloc.span_nights  > 0
+      AND alloc.check_out_date >= ${scope.from}::date
+  `);
+  return rows.map((r) => ({
+    reservation: r.reservation_number,
+    channel: r.channel,
+    room: r.room,
+    checkOut: r.check_out_date,
+  }));
 }
 
 // ── Supplier ledger ──────────────────────────────────────────────────────────
@@ -539,9 +649,12 @@ export async function readCosts(
   scope: AnalyticsScope,
   todayIso: string,
 ): Promise<CostsResponse> {
-  const [costs, revenueMonths, commissionRows, roomNights, checkoutBookings, supplier, settlementVariance, geniusImpact] =
+  const channelFiltered = scope.channels.length > 0;
+  const [ledgerCells, stays, nightsByChannel, revenueMonths, commissionRows, roomNights, checkoutBookings, supplier, settlementVariance, geniusImpact] =
     await Promise.all([
-      computeVariableCosts(),
+      readLedgerCostCells(),
+      channelFiltered ? readStayChannels(scope) : Promise.resolve([] as StayChannelRef[]),
+      channelFiltered ? readNightsByRoomMonthChannel(scope) : Promise.resolve([] as NightsByChannelRow[]),
       readRevenueByMonth(scope),
       readCommissionByChannelMonth(scope),
       readRoomNights(scope),
@@ -551,6 +664,7 @@ export async function readCosts(
       readGeniusImpact(scope),
     ]);
 
+  const costs = ledgerCells?.costs ?? null;
   const notes: string[] = [];
   if (!costs) {
     notes.push(
@@ -558,7 +672,40 @@ export async function readCosts(
     );
   }
 
-  const cells = costs ? scopedCostCells(costs, scope) : [];
+  const allCells = ledgerCells?.cells ?? [];
+  const windowCells = scopedCostCells(allCells, scope);
+  const shareOf = nightShareOf(nightsByChannel, scope.channels);
+  const scopedRooms = PHYSICAL_ROOMS.filter((room) => scope.rooms.length === 0 || scope.rooms.includes(room));
+  /**
+   * Subscriptions for [from, to] (whole months). Under a channel filter each
+   * room's month is scaled by the selected channels' share of its nights.
+   */
+  const subscriptionsIn = (s: AnalyticsScope, from: string, to: string): number => {
+    if (!costs) return 0;
+    if (!channelFiltered) return subscriptionsForWindow(costs, s, from, to);
+    let total = 0;
+    for (const room of scopedRooms) {
+      if (s.rooms.length > 0 && !s.rooms.includes(room)) continue;
+      for (const m of monthsOf(from, to)) {
+        const amount = subscriptionsForWindow(costs, { ...s, rooms: [room] }, `${m}-01`, `${m}-01`);
+        if (amount > 0) total += amount * shareOf(room, m);
+      }
+    }
+    return total;
+  };
+
+  let cells = windowCells;
+  if (costs && channelFiltered) {
+    const scoped = channelScopedCells(windowCells, stays, scope.channels, shareOf);
+    cells = scoped.cells;
+    const subsTotal = subscriptionsForWindow(costs, scope, scope.from, scope.to);
+    const total = scoped.shared.total + subsTotal;
+    const carried = scoped.shared.carried + subscriptionsIn(scope, scope.from, scope.to);
+    const kc = (v: number) => `${Math.round(v).toLocaleString('cs-CZ')} Kč`;
+    notes.push(
+      `Channel filter: each stay's cleaning, laundry and consumables count under its own channel (mid-stay and manual cleanings included). Costs of the room itself — wear & tear, misc, subscriptions and cleaning tied to no stay, ${kc(total)} in this window — are shared by nights sold: each room's month is split by the share of its nights the selected channels sold, which here is ${kc(carried)}.`,
+    );
+  }
 
   // ── Monthly bridge ─────────────────────────────────────────────────────────
   const costByMonth = new Map<string, VariableCostTotals>();
@@ -577,9 +724,7 @@ export async function readCosts(
     const monthStart = `${month}-01`;
     const windowStart = monthStart < scope.from ? scope.from : monthStart;
     const windowEnd = (r.month_end ?? monthStart) > scope.to ? scope.to : (r.month_end ?? monthStart);
-    monthCosts.subscriptions = costs
-      ? subscriptionsForWindow(costs, scope, windowStart, windowEnd)
-      : 0;
+    monthCosts.subscriptions = subscriptionsIn(scope, windowStart, windowEnd);
 
     const soldNights = n(r.sold_nights);
     const availableNights = n(r.available_nights);
@@ -614,7 +759,7 @@ export async function readCosts(
   // ── Period totals ──────────────────────────────────────────────────────────
   const totalCosts = zeroCosts();
   for (const cell of cells) addCosts(totalCosts, cell);
-  totalCosts.subscriptions = costs ? subscriptionsForWindow(costs, scope, scope.from, scope.to) : 0;
+  totalCosts.subscriptions = subscriptionsIn(scope, scope.from, scope.to);
 
   const gbv = revenueMonths.reduce((acc, r) => acc + n(r.gbv), 0);
   const otaCommission = revenueMonths.reduce((acc, r) => acc + n(r.commission), 0);
@@ -679,9 +824,7 @@ export async function readCosts(
       // Subscriptions are per-room monthly amounts, not per-checkout cells, so
       // they have to be added here or a room's cost-per-night would omit its
       // largest fixed component.
-      roomCosts.subscriptions = costs
-        ? subscriptionsForWindow(costs, { ...scope, rooms: [room] }, scope.from, scope.to)
-        : 0;
+      roomCosts.subscriptions = subscriptionsIn({ ...scope, rooms: [room] }, scope.from, scope.to);
       const total = sumCosts(roomCosts);
       const nights = nightsByRoom.get(room) ?? 0;
       return { room, soldNights: nights, costs: roomCosts, total, cpor: ratio(total, nights) };
@@ -690,11 +833,26 @@ export async function readCosts(
 
   // ── Per-booking turnover cost ──────────────────────────────────────────────
   //
-  // A booking's turnover cost is the cleaning/laundry/consumables cell logged
-  // against (its checkout date, its room). Multi-room bookings appear once per
-  // room in `alloc`, so each room's own cell is picked up independently, which is
-  // right: three rooms turned over means three cleanings.
-  const cellByKey = new Map(cells.map((c) => [`${c.date}|${c.room}`, c]));
+  // A booking's turnover cost is every cleaning/laundry/consumables cell tied to
+  // it (utils/turnoverAttribution.ts): the cell on (its checkout date, its room),
+  // plus a mid-stay or manual cleaning and the room it was moved out of, which
+  // the cleaning-event ledger links to it. Multi-room bookings appear once per
+  // room in `alloc`, so each room's own cells are picked up independently, which
+  // is right: three rooms turned over means three cleanings. Not clipped to the
+  // window — this is the whole stay's cost against the whole stay's revenue.
+  const checkoutStays = checkoutBookings.map((b) => ({
+    reservation: b.reservation_number,
+    room: b.room,
+    checkOut: b.check_out_date,
+    turnover: 0,
+  }));
+  const matchStay = stayMatcher(checkoutStays);
+  for (const cell of allCells) {
+    const turnover = turnoverOf(cell);
+    if (turnover === 0) continue;
+    const stay = matchStay(cell);
+    if (stay) stay.turnover += turnover;
+  }
 
   const losBuckets = new Map<
     string,
@@ -705,15 +863,12 @@ export async function readCosts(
     { bookings: number; nights: number; gbv: number; commission: number; fees: number; variableCosts: number }
   >();
 
-  for (const b of checkoutBookings) {
+  checkoutBookings.forEach((b, i) => {
     const span = n(b.span_nights);
     const price = n(b.price);
     const commission = n(b.commission);
     const fee = n(b.fee);
-    const cell = cellByKey.get(`${b.check_out_date}|${b.room}`);
-    const turnoverCost = cell
-      ? TURNOVER_COST_KEYS.reduce((acc, key) => acc + (cell[key] ?? 0), 0)
-      : 0;
+    const turnoverCost = checkoutStays[i].turnover;
 
     const losLabel =
       LOS_BUCKETS.find((x) => span >= x.min && (x.max === null || span <= x.max))?.label ?? 'Unknown';
@@ -746,7 +901,7 @@ export async function readCosts(
     ch.fees += fee;
     ch.variableCosts += turnoverCost;
     channelBuckets.set(b.channel, ch);
-  }
+  });
 
   const losEconomics: LosEconomicsRow[] = LOS_BUCKETS.map((b) => {
     const v = losBuckets.get(b.label);
@@ -789,7 +944,7 @@ export async function readCosts(
     })
     .sort((a, b) => b.contribution - a.contribution);
 
-  if (costs && cells.length === 0) {
+  if (costs && windowCells.length === 0) {
     notes.push(
       'No operating-cost entries fall inside this window, so gross profit equals net sales here. Costs are logged in the cleaning app against each checkout date.',
     );

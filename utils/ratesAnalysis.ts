@@ -74,6 +74,7 @@ import {
   type PromoFamily,
   type RatePlanFamily,
 } from '@/utils/rateDescription';
+import { stayTurnovers, type CostedCell } from '@/utils/turnoverAttribution';
 
 // ── Room classes ─────────────────────────────────────────────────────────────
 
@@ -195,8 +196,12 @@ export interface RatesInput {
   bookings: RateBookingInput[];
   /** Available (room, date) pairs inside the window, room-filtered. */
   available: { room: string; stayDate: string }[];
-  /** Turnover cost (cleaning + laundry + consumables) per `${checkout}|${room}`; null = costs unavailable. */
-  turnoverByCheckout: Map<string, number> | null;
+  /**
+   * Turnover cost cells (cleaning + laundry + consumables) per date and room,
+   * each tied to its booking by the cleaning-event ledger when it names one;
+   * null = costs unavailable. Attribution rules: utils/turnoverAttribution.ts.
+   */
+  turnoverCells: CostedCell[] | null;
   leadBuckets: { label: string; min: number; max: number | null }[];
   losBuckets: { label: string; min: number; max: number | null }[];
   farOut: { nearDays: number; farDays: number; premium: number };
@@ -561,37 +566,30 @@ export function buildRatesResponse(input: RatesInput): RatesResponse {
     };
   });
 
-  // ── Turnover cost per stay: the logged checkout cleaning, else the unit's average ──
+  // ── Turnover cost per stay (utils/turnoverAttribution) ──
   //
-  // A stay that has not checked out yet, a pre-Beds24 legacy stay and the odd
-  // unlogged checkout have no cell. Leaving them at zero would flatter exactly the
-  // slices with the most future nights (far-out plans, Early Booker), so they are
-  // costed at their unit's average logged turnover instead, and counted.
-  const costs = input.turnoverByCheckout;
-  const samples = new Map<string, number[]>();
+  // A stay is charged the cells the cost engine billed for it — its checkout,
+  // plus any mid-stay or manual cleaning and the room it was moved out of —
+  // the same cells Commission and Apartment performance sum. Only a checkout
+  // that has not happened yet (or predates cost logging: pre-Beds24 legacy
+  // stays) is estimated, at its unit's average logged checkout. Zero would
+  // flatter exactly the slices with the most future nights (far-out plans,
+  // Early Booker). A past checkout with nothing logged stays at zero, as it
+  // does in the gross-profit views.
+  const costs = input.turnoverCells;
+  let samples = new Map<string, { mean: number; samples: number }>();
   if (costs) {
-    for (const b of bookings) {
-      if (b.isCancelled || !b.unitId) continue;
-      const cell = costs.get(`${b.checkOut}|${b.room}`);
-      if (cell && cell > 0) {
-        b.turnover = cell;
-        b.turnoverSource = 'actual';
-        const list = samples.get(b.unitId) ?? [];
-        list.push(cell);
-        samples.set(b.unitId, list);
-      }
+    const stays = bookings
+      .filter((b) => !b.isCancelled)
+      .map((b) => ({ reservation: b.reservationNumber, room: b.room, checkOut: b.checkOut, rec: b }));
+    const result = stayTurnovers({ stays, cells: costs, today, groupOf: (s) => s.rec.unitId });
+    for (const [s, t] of result.byStay) {
+      s.rec.turnover = t.amount;
+      s.rec.turnoverSource = t.estimated ? 'estimated' : 'actual';
     }
-    const all = [...samples.values()].flat();
-    const overall = mean(all) ?? 0;
-    for (const b of bookings) {
-      if (b.isCancelled || b.turnoverSource === 'actual') continue;
-      b.turnover = (b.unitId ? mean(samples.get(b.unitId) ?? []) : null) ?? overall;
-      b.turnoverSource = 'estimated';
-    }
+    samples = result.perCheckout;
   }
-  const estimateByUnit = new Map<string, number>(
-    [...samples.entries()].map(([u, list]) => [u, mean(list) ?? 0]),
-  );
+  const estimateByUnit = new Map<string, number>([...samples.entries()].map(([u, v]) => [u, v.mean]));
 
   const byKey = new Map(bookings.map((b) => [`${b.reservationNumber}|${b.room}`, b]));
   const byRes = new Map<string, BookingRec>();
@@ -793,11 +791,12 @@ export function buildRatesResponse(input: RatesInput): RatesResponse {
     available: costs !== null,
     actual: [...coveredKeys].filter((b) => b.turnoverSource === 'actual').length,
     estimated: [...coveredKeys].filter((b) => b.turnoverSource === 'estimated').length,
+    zeroCost: [...coveredKeys].filter((b) => b.turnoverSource === 'actual' && b.turnover === 0).length,
     perCheckoutByUnit: SELLABLE_UNITS.filter((u) => samples.has(u.id)).map((u) => ({
       unitId: u.id,
       label: u.shortLabel,
       perCheckout: estimateByUnit.get(u.id) ?? 0,
-      samples: samples.get(u.id)?.length ?? 0,
+      samples: samples.get(u.id)?.samples ?? 0,
     })),
   };
   if (!costs) {
