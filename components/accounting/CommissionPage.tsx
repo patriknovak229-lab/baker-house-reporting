@@ -7,7 +7,7 @@ import type {
   VariableCostsResponse,
   VariableCostsLookup,
 } from '@/utils/variableCostsShared';
-import { COMMISSION_UNITS, COMMISSION_RATE, getCommissionUnit } from '@/utils/commissionConfig';
+import { ANNUAL_UNITS, type CommissionUnit } from '@/utils/commissionConfig';
 import { computeSettlement, cleaningEventsForUnit, negativePayableWarning, type VariableCostBundle, type ComputedSettlement } from '@/utils/commissionCalc';
 import { formatCurrency } from '@/utils/formatters';
 import AnnualCommissionTable from '@/components/accounting/AnnualCommissionTable';
@@ -31,6 +31,10 @@ function shiftMonth(month: string, delta: number): string {
   const [y, m] = month.split('-').map(Number);
   const d = new Date(y, m - 1 + delta, 1);
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+}
+
+function unitFor(unitId: string): CommissionUnit | undefined {
+  return ANNUAL_UNITS.find((u) => u.id === unitId);
 }
 
 function settlementId(unitId: string, month: string): string {
@@ -114,11 +118,17 @@ export default function CommissionPage() {
 
   useEffect(() => { load(); }, [load]);
 
-  // Compute the current-month settlement for every unit.
+  // Compute the month for every apartment. BHA-owned ones get a card too (0%
+  // commission, nothing payable out) but never an owner statement — the API
+  // refuses to issue one for a unit outside COMMISSION_UNITS.
   const computed = useMemo(() => {
     if (!costs) return [];
-    return COMMISSION_UNITS.map((u) => computeSettlement(u, month, reservations, costs));
+    return ANNUAL_UNITS.map((u) => computeSettlement(u, month, reservations, costs));
   }, [costs, reservations, month]);
+
+  // The units that settle with an external owner: the month-close checklist
+  // stays scoped to these, as before the BHA-owned cards were added.
+  const settling = useMemo(() => computed.filter((c) => !unitFor(c.unitId)?.bhaOwned), [computed]);
 
   const persistedFor = useCallback(
     (unitId: string) => settlements.find((s) => s.id === settlementId(unitId, month)),
@@ -265,7 +275,7 @@ export default function CommissionPage() {
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <h2 className="text-xl font-bold text-gray-900">Commission</h2>
-          <p className="text-sm text-gray-500">Owner settlements — 25% management commission on gross profit</p>
+          <p className="text-sm text-gray-500">Owner settlements — 25% management commission on gross profit · BHA-owned apartments 0%</p>
         </div>
         <div className="flex items-center gap-2">
           <div className="flex items-center rounded-lg border border-gray-200 bg-white">
@@ -284,7 +294,7 @@ export default function CommissionPage() {
       )}
 
       {/* Revenue ledger: close the month (freezes revenue; Issue needs it) */}
-      <MonthCloseCard month={month} computed={computed} onStatus={setLedgerStatus} />
+      <MonthCloseCard month={month} computed={settling} onStatus={setLedgerStatus} />
 
       {/* Summary tiles */}
       <div className="grid grid-cols-3 gap-4">
@@ -311,6 +321,7 @@ export default function CommissionPage() {
           // Figures on the card: the issued settlement when there is one.
           const shown = persisted ?? c;
           const liveDrift = persisted ? Math.round(c.payableToOwner - persisted.payableToOwner) : 0;
+          const bhaOwned = !!unitFor(c.unitId)?.bhaOwned;
           return (
             <div key={c.unitId} className="bg-white rounded-xl border border-gray-200 shadow-sm p-5 flex flex-col">
               <div className="flex items-start justify-between mb-1">
@@ -367,8 +378,22 @@ export default function CommissionPage() {
                   <dt>Gross Profit</dt>
                   <dd className="tabular-nums">{formatCurrency(shown.grossProfit)}</dd>
                 </div>
-                <Row label={`− Commission (${Math.round(COMMISSION_RATE * 100)}%)`} value={`−${formatCurrency(shown.commissionAmount)}`} className="text-amber-700" />
+                <Row label={`− Commission (${Math.round(shown.commissionRate * 100)}%)`} value={`−${formatCurrency(shown.commissionAmount)}`} className="text-amber-700" />
               </dl>
+
+              {bhaOwned ? (
+                <>
+                  {/* No external owner: the gross profit stays in the business.
+                      Shown as its own line so it never reads as a payout, and it
+                      is not part of the "Payable to Owners" tile. */}
+                  <div className={`mt-3 rounded-lg px-3 py-2.5 flex items-center justify-between ${shown.grossProfit < 0 ? 'bg-rose-50' : 'bg-slate-100'}`}>
+                    <span className={`text-xs font-semibold uppercase tracking-wide ${shown.grossProfit < 0 ? 'text-rose-700' : 'text-slate-600'}`}>Kept by BHA</span>
+                    <span className={`text-lg font-bold ${shown.grossProfit < 0 ? 'text-rose-700' : 'text-slate-700'}`}>{formatCurrency(shown.grossProfit)}</span>
+                  </div>
+                  <p className="mt-4 py-2 text-center text-xs text-gray-400">BHA-owned · no owner statement</p>
+                </>
+              ) : (
+              <>
 
               {/* A negative payable means costs exceeded net sales. Most often that's
                   a bookings sync that returned no reservations, not a real month —
@@ -420,6 +445,8 @@ export default function CommissionPage() {
                   {persisted ? (persisted.status === 'reconciled' ? 'Issued ✓ (reconciled)' : 'Re-issue') : 'Issue'}
                 </button>
               </div>
+              </>
+              )}
             </div>
           );
         })}
@@ -504,7 +531,7 @@ export default function CommissionPage() {
 
       {/* Cleaning log: how the month's cleanings add up, then every one of them */}
       {logUnitId && costs && (() => {
-        const unit = getCommissionUnit(logUnitId);
+        const unit = unitFor(logUnitId);
         const settlement = computed.find((c) => c.unitId === logUnitId);
         if (!unit || !settlement) return null;
         const b = settlement.cleaningBreakdown;

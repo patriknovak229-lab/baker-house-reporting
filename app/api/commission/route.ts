@@ -3,6 +3,7 @@ import { auth } from '@/auth';
 import { requireAccess } from '@/utils/authGuard';
 import type { CommissionSettlement } from '@/types/commissionSettlement';
 import { negativePayableWarning, type ComputedSettlement } from '@/utils/commissionCalc';
+import { getCommissionUnit } from '@/utils/commissionConfig';
 import { readAllCommissionSettlements, writeAllCommissionSettlements } from '@/utils/commissionSettlementsStore';
 import { isRevenueMonthClosed } from '@/data-access/revenueLedgerSync';
 
@@ -39,6 +40,19 @@ export async function POST(req: NextRequest) {
   };
   if (!body?.unitId || !body?.month) {
     return NextResponse.json({ error: 'unitId and month are required' }, { status: 400 });
+  }
+
+  /**
+   * Only units with an external owner settle. The Commission page now shows a
+   * card for every apartment, BHA-owned ones included, and this route persists
+   * the client's body verbatim — so the "no statement for an owner-less room"
+   * rule has to live here, not just in the hidden Issue button.
+   */
+  if (!getCommissionUnit(body.unitId)) {
+    return NextResponse.json(
+      { error: `${body.unitId} is BHA-owned — there is no owner to issue a settlement to.` },
+      { status: 400 },
+    );
   }
 
   /**
