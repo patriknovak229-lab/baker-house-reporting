@@ -1,7 +1,17 @@
 # Durable revenue — plan
 
 **Status:** DECISIONS SETTLED, T1–T4 APPROVED by Patrik on 2026-12-01: everything as recommended, see §11–§12.
-**P1 progress (2026-12-01):** migration 0030 applied (5 empty tables + guards; `scripts/verify/revenue-ledger-guards.ts`: 17/17). Backfill dry run (`scripts/backfill/revenue-ledger.ts`): 710 bookings, 1 815 nights. Ledger = engine to the haléř, and 15/15 issued settlements match. **Backfill WRITTEN 2026-12-01 at Patrik's go-ahead:** 710 basis rows (v1) and 1 815 nights. `scripts/verify/revenue-ledger.ts` passes all three checks: nights = basis totals, stored = engine on the archive, and 15/15 issued settlements. No month is closed yet. Next is P2: the close card plus change detection, then closing Dec 2025 – Oct 2026.
+**P1 progress (2026-12-01):** migration 0030 applied (5 empty tables + guards; `scripts/verify/revenue-ledger-guards.ts`: 17/17). Backfill dry run (`scripts/backfill/revenue-ledger.ts`): 710 bookings, 1 815 nights. Ledger = engine to the haléř, and 15/15 issued settlements match. **Backfill WRITTEN 2026-12-01 at Patrik's go-ahead:** 710 basis rows (v1) and 1 815 nights. `scripts/verify/revenue-ledger.ts` passes all three checks: nights = basis totals, stored = engine on the archive, and 15/15 issued settlements. No month is closed yet.
+**P2 built (2026-12-01):**
+- **Close card** at the top of Accounting → Commission, with the checklist and Close (admin only).
+- **Daily sync** on the 09:00 `send-due-invoices` cron, plus "Re-check now". A crash sends only a technical alert. Change alerts are in-app only (D10), and the close reminder from the 5th is in-app too.
+- **Pending changes** via the Transactions pill (admins) and on the close card, with Accept/Reject.
+- **Issue gate:** owner statements can be issued only for a closed month (D2).
+- Migration 0031 allows one pending change per booking.
+- `scripts/verify/revenue-ledger-writes.ts` exercises the silent-update, change and accept writes in a rolled-back transaction. It passes, and a planted wrong expectation is caught.
+- The sync refuses to run unless overlays and Stripe payments are read from Postgres. That protects production from a local dev server.
+
+**Next:** close Dec 2025 – Oct 2026 (Patrik's tick that refunds are recorded), then November by the 10th. P3 (readers) follows.
 **Principle (Patrik, 2026-12-01):** "we do not want any revenue or cost to be recalculated automatically and should be kept in a durable way = in postgres".
 **Cost side:** done (frozen cost per row, dated price changes, cleaning-event ledger — reporting `61b6116`, cleaning `0a45db6`). This plan applies the same idea to revenue.
 

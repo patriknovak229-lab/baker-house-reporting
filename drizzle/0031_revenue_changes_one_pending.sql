@@ -1,0 +1,1 @@
+CREATE UNIQUE INDEX "revenue_changes_one_pending" ON "revenue_changes" USING btree ("reservation_number") WHERE status = 'pending';

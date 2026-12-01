@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm';
-import { pgTable, text, numeric, boolean, date, timestamp, integer, jsonb, uuid, index, primaryKey } from 'drizzle-orm/pg-core';
+import { pgTable, text, numeric, boolean, date, timestamp, integer, jsonb, uuid, index, uniqueIndex, primaryKey } from 'drizzle-orm/pg-core';
 
 /**
  * Revenue ledger — revenue made durable the way the cleaning-event ledger made
@@ -157,6 +157,9 @@ export const revenueChanges = pgTable(
   (t) => [
     index('revenue_changes_status_idx').on(t.status),
     index('revenue_changes_reservation_idx').on(t.reservationNumber),
+    // At most ONE pending change per booking: a newer state supersedes the old
+    // one in the same transaction, so two racing syncs can't both queue one.
+    uniqueIndex('revenue_changes_one_pending').on(t.reservationNumber).where(sql`status = 'pending'`),
   ],
 );
 

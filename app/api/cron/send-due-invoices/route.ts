@@ -63,6 +63,7 @@ import {
   type BookingsMirrorHealth,
 } from '@/utils/bookingsMirrorHealth';
 import { writeCronHeartbeat } from '@/data-access/cronHeartbeat';
+import { syncRevenueLedger, type LedgerSyncResult } from '@/data-access/revenueLedgerSync';
 import { autoSendWindowStart } from '@/utils/invoiceAutoSendRules';
 import { revenueInvoiceId } from '@/utils/invoiceUtils';
 import { syncIssuedRevenueInvoices } from '@/utils/revenueInvoiceSync';
@@ -362,6 +363,22 @@ async function sendDueInvoices() {
     await sendTechnicalAlert(`⚠️ Bookings archive health check could not run: ${reason}`).catch(() => {});
   }
 
+  // ── Revenue ledger sync (docs/durable-revenue-plan.md §8) ──
+  // Runs after buildReservationSet above has refreshed the bookings archive.
+  // Open months follow the archive silently; anything that would move a
+  // CLOSED month becomes a pending change for an admin (Transactions pill,
+  // Commission tab) — no Telegram for those (Patrik, 2026-12-01). Only a crash
+  // of the step itself is a technical alert. Independent of the invoice work.
+  let revenueLedger: LedgerSyncResult | { error: string };
+  try {
+    revenueLedger = await syncRevenueLedger({ by: 'cron' });
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : 'unknown error';
+    console.error('[cron] revenue ledger sync failed:', err);
+    revenueLedger = { error: reason };
+    await sendTechnicalAlert(`⚠️ Revenue ledger sync could not run: ${escapeHtml(reason)}`).catch(() => {});
+  }
+
   const result = {
     today,
     sent,
@@ -376,6 +393,7 @@ async function sendDueInvoices() {
     errors: errors.length > 0 ? errors : undefined,
     corporate,
     mirrorHealth,
+    revenueLedger,
   };
 
   // Recorded even when the queue was empty — that case is the point: "ran,

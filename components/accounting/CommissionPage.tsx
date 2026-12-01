@@ -11,6 +11,7 @@ import { COMMISSION_UNITS, COMMISSION_RATE, getCommissionUnit } from '@/utils/co
 import { computeSettlement, cleaningEventsForUnit, negativePayableWarning, type VariableCostBundle, type ComputedSettlement } from '@/utils/commissionCalc';
 import { formatCurrency } from '@/utils/formatters';
 import AnnualCommissionTable from '@/components/accounting/AnnualCommissionTable';
+import MonthCloseCard from '@/components/accounting/MonthCloseCard';
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
@@ -61,6 +62,8 @@ export default function CommissionPage() {
   const [logUnitId, setLogUnitId] = useState<string | null>(null);
   const [ownerEmails, setOwnerEmails] = useState<Record<string, string>>({});
   const [emailModal, setEmailModal] = useState<CommissionSettlement | null>(null);
+  // Revenue-ledger status of the selected month: Issue needs it closed (D2).
+  const [ledgerStatus, setLedgerStatus] = useState<'open' | 'closed' | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -149,6 +152,10 @@ export default function CommissionPage() {
         // Two distinct blocks land here — confirm with the right question for each,
         // and carry the previous acknowledgements forward so a settlement that hits
         // both doesn't loop.
+        if (j.code === 'month-open') {
+          alert(j.error);
+          return;
+        }
         if (j.code === 'negative-payable') {
           if (confirm(`${j.error}\n\nIssue this negative settlement anyway?`)) {
             return handleIssue(c, { ...opts, acknowledgeNegative: true });
@@ -275,6 +282,9 @@ export default function CommissionPage() {
           {error} <button onClick={load} className="underline ml-2">Retry</button>
         </div>
       )}
+
+      {/* Revenue ledger: close the month (freezes revenue; Issue needs it) */}
+      <MonthCloseCard month={month} computed={computed} onStatus={setLedgerStatus} />
 
       {/* Summary tiles */}
       <div className="grid grid-cols-3 gap-4">
@@ -403,7 +413,8 @@ export default function CommissionPage() {
                 </button>
                 <button
                   onClick={() => handleIssue(c)}
-                  disabled={busyUnit === c.unitId}
+                  disabled={busyUnit === c.unitId || ledgerStatus === 'open'}
+                  title={ledgerStatus === 'open' ? `Close ${monthLabel(month)} first — statements are issued from a closed month` : undefined}
                   className={`flex-1 px-3 py-2 rounded-md text-sm font-medium disabled:opacity-50 ${persisted ? 'border border-gray-200 bg-white text-gray-600 hover:bg-gray-50' : 'bg-indigo-600 text-white hover:bg-indigo-700'}`}
                 >
                   {persisted ? (persisted.status === 'reconciled' ? 'Issued ✓ (reconciled)' : 'Re-issue') : 'Issue'}

@@ -56,6 +56,8 @@ import { ratingClass } from "@/utils/rating";
 import { useSession } from "next-auth/react";
 import { can, canMutate } from "@/utils/roles";
 import type { Role } from "@/utils/roles";
+import RevenueChangesList from "@/components/accounting/RevenueChangesList";
+import type { RevenueChangeView } from "@/types/revenueLedger";
 
 // ─── Local state persistence (Redis-backed) ──────────────────────────────────
 // Locally managed fields are not stored in Beds24. They are persisted in Redis
@@ -634,6 +636,25 @@ export default function TransactionsPage() {
     if (can(role, "corporate")) void fetchOverdueInvoices();
   }, [role, fetchOverdueInvoices]);
 
+  // ── Closed-month revenue changes (docs/durable-revenue-plan.md §8) ──
+  // Only admins can decide them (accounting), so only they see the pill.
+  // Detected by the daily ledger sync; fetched once per page load and after
+  // every decision.
+  const fetchLedgerChanges = useCallback(async () => {
+    try {
+      const res = await fetch('/api/revenue-ledger/changes');
+      if (!res.ok) return;
+      const json = await res.json();
+      setLedgerChanges(json.pending ?? []);
+    } catch {
+      // Never block the page; the next load retries.
+    }
+  }, []);
+
+  useEffect(() => {
+    if (can(role, "accounting")) void fetchLedgerChanges();
+  }, [role, fetchLedgerChanges]);
+
   // ── Team notifications + general tasks ──
   const fetchTeam = useCallback(async () => {
     try {
@@ -869,6 +890,9 @@ export default function TransactionsPage() {
   /** Corporate invoices past due with no payment recorded ("check invoice payment"). */
   const [overdueInvoices, setOverdueInvoices] = useState<OverdueInvoice[]>([]);
   const [invoiceChecksOpen, setInvoiceChecksOpen] = useState(false);
+  // Revenue changes that would move a CLOSED month (revenue ledger) — admin only.
+  const [ledgerChanges, setLedgerChanges] = useState<RevenueChangeView[]>([]);
+  const [ledgerPanelOpen, setLedgerPanelOpen] = useState(false);
 
   interface DataIssue {
     reservation: Reservation;
@@ -1936,6 +1960,7 @@ export default function TransactionsPage() {
         || pendingStaySuggestions.length > 0
         || unsentInvoiceRows.length > 0
         || overdueInvoices.length > 0
+        || ledgerChanges.length > 0
         || postStayChanges.length > 0) && (
         <div className="mb-3 space-y-2">
           {/* Pills row. Desktop is three columns so Pending tasks sits in the
@@ -2043,6 +2068,25 @@ export default function TransactionsPage() {
                 <span className="text-red-500 font-normal">· past due</span>
                 <svg
                   className={`w-3.5 h-3.5 transition-transform ${invoiceChecksOpen ? "rotate-180" : ""}`}
+                  fill="none" stroke="currentColor" viewBox="0 0 24 24"
+                >
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
+                </svg>
+              </button>
+            )}
+            {ledgerChanges.length > 0 && (
+              <button
+                onClick={() => setLedgerPanelOpen((o) => !o)}
+                title="Beds24, a drawer change or a code fix would change revenue in a month that is already closed. Accept books the difference into this month; Reject keeps the closed figure."
+                className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-amber-50 border border-amber-300 text-amber-800 text-sm font-medium hover:bg-amber-100 transition-colors"
+              >
+                <svg className="w-3.5 h-3.5 shrink-0 text-amber-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
+                </svg>
+                {ledgerChanges.length} closed-month revenue {ledgerChanges.length === 1 ? "change" : "changes"}
+                <span className="text-amber-600 font-normal">· review</span>
+                <svg
+                  className={`w-3.5 h-3.5 transition-transform ${ledgerPanelOpen ? "rotate-180" : ""}`}
                   fill="none" stroke="currentColor" viewBox="0 0 24 24"
                 >
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
@@ -2311,6 +2355,22 @@ export default function TransactionsPage() {
               canChange={can(role, "corporate", "change")}
               onChanged={() => void fetchOverdueInvoices()}
             />
+          )}
+
+          {/* Closed-month revenue changes — accept / reject (revenue ledger) */}
+          {ledgerChanges.length > 0 && ledgerPanelOpen && (
+            <div className="rounded-lg border border-amber-200 bg-amber-50/50 p-3">
+              <p className="mb-2 text-xs text-amber-900">
+                These would change revenue in a month that is already closed. Accept books the difference into{" "}
+                {pragueToday().slice(0, 7)}; Reject keeps the closed figure (reason required). Closed months themselves never change.
+              </p>
+              <RevenueChangesList
+                changes={ledgerChanges}
+                canDecide={can(role, "accounting", "change")}
+                currentMonth={pragueToday().slice(0, 7)}
+                onDecided={() => void fetchLedgerChanges()}
+              />
+            </div>
           )}
 
           {/* Unsent invoices panel — past stays the guest asked to be invoiced for */}

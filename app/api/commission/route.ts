@@ -4,6 +4,7 @@ import { requireAccess } from '@/utils/authGuard';
 import type { CommissionSettlement } from '@/types/commissionSettlement';
 import { negativePayableWarning, type ComputedSettlement } from '@/utils/commissionCalc';
 import { readAllCommissionSettlements, writeAllCommissionSettlements } from '@/utils/commissionSettlementsStore';
+import { isRevenueMonthClosed } from '@/data-access/revenueLedgerSync';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
@@ -38,6 +39,22 @@ export async function POST(req: NextRequest) {
   };
   if (!body?.unitId || !body?.month) {
     return NextResponse.json({ error: 'unitId and month are required' }, { status: 400 });
+  }
+
+  /**
+   * Owner statements are issued only from a CLOSED revenue month (decision D2,
+   * docs/durable-revenue-plan.md). From the close on, the month's revenue can
+   * change only through an admin-approved adjustment booked into a later
+   * month, so an issued statement always matches the closed ledger.
+   */
+  if (!(await isRevenueMonthClosed(body.month))) {
+    return NextResponse.json(
+      {
+        error: `Close ${body.month} first (the "Close month" card at the top of Commission). Statements are issued from a closed month only.`,
+        code: 'month-open',
+      },
+      { status: 409 },
+    );
   }
 
   const existing = await readAllCommissionSettlements();

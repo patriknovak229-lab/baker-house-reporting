@@ -2,9 +2,8 @@
  * Postgres repository for the revenue ledger (lib/db/schema/revenueLedger.ts;
  * plan in docs/durable-revenue-plan.md). Server-only.
  *
- * P1 scope: building the ledger from the bookings archive and the one-time
- * backfill write. The close register, change detection and readers come in
- * later phases.
+ * This file: building the ledger and the one-time backfill write (P1).
+ * Sync, change decisions and the month close live in revenueLedgerSync.ts.
  */
 import { createHash } from 'node:crypto';
 import type { BatchItem } from 'drizzle-orm/batch';
@@ -68,7 +67,7 @@ export function buildLedger(reservations: Reservation[], opts: { reason: string;
   return { basis, nights };
 }
 
-function toNightInsert(n: LedgerNight, basisVersion: number): RevenueNightInsert {
+export function toNightInsert(n: LedgerNight, basisVersion: number): RevenueNightInsert {
   return {
     reservationNumber: n.reservationNumber,
     apartment: n.apartment,
