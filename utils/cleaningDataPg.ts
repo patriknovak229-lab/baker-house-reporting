@@ -152,6 +152,23 @@ export async function readLaundryAssignmentCostsPg(): Promise<Record<string, { a
   return out;
 }
 
+// ── Cleaning-event ledger (2026-12) ──────────────────────────────────────────
+// cleaning.cleaning_events — written by the cleaning app only. One row per
+// cleaning ever seen; a cleaning that stopped happening (cancelled, non-arrival,
+// shortened stay, stay link, operator removal …) is marked `removed` with its
+// reason instead of disappearing. Only ACTIVE events carry cost, so a change to
+// the Beds24 snapshot or an overlay can no longer silently re-cost history.
+
+/** "date|roomId" of every ACTIVE cleaning event; null while the ledger is empty. */
+export async function readActiveCleaningEventKeysPg(): Promise<Set<string> | null> {
+  const res = await db.execute(
+    sql`SELECT date::text AS date, room_id FROM cleaning.cleaning_events WHERE status = 'active'`,
+  );
+  const rows = rowsOf<{ date: string; room_id: string }>(res);
+  if (rows.length === 0) return null;
+  return new Set(rows.map((r) => `${r.date}|${r.room_id}`));
+}
+
 // ── Cost logs moved out of Redis (2026-12) ───────────────────────────────────
 // Each table keeps the cleaning app's original object in `data`, so these
 // return exactly what the Redis keys held.

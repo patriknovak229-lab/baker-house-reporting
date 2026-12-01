@@ -17,6 +17,9 @@ import '../_loadEnv';
 import { readFileSync, writeFileSync } from 'node:fs';
 
 process.env.READ_CLEANING_DATA = 'postgres';
+// Production reads stay links from Postgres; locally the default is the frozen
+// Redis key, which would make linked-stay turnovers look like real cleanings.
+process.env.STORE_RESERVATION_OVERRIDES = 'postgres';
 
 type Cells = Record<string, Record<string, number>>;
 

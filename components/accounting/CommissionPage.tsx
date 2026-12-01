@@ -124,12 +124,16 @@ export default function CommissionPage() {
     [settlements, month],
   );
 
+  // An issued settlement is final: its card (and these totals) show the
+  // issued figures; a live recalculation that differs is flagged, never shown
+  // in their place.
   const totals = useMemo(() => {
-    const gp = computed.reduce((s, c) => s + c.grossProfit, 0);
-    const comm = computed.reduce((s, c) => s + c.commissionAmount, 0);
-    const pay = computed.reduce((s, c) => s + c.payableToOwner, 0);
+    const shown = computed.map((c) => persistedFor(c.unitId) ?? c);
+    const gp = shown.reduce((s, c) => s + c.grossProfit, 0);
+    const comm = shown.reduce((s, c) => s + c.commissionAmount, 0);
+    const pay = shown.reduce((s, c) => s + c.payableToOwner, 0);
     return { gp, comm, pay };
-  }, [computed]);
+  }, [computed, persistedFor]);
 
   async function handleIssue(
     c: ComputedSettlement,
@@ -296,6 +300,9 @@ export default function CommissionPage() {
           const persisted = persistedFor(c.unitId);
           const expanded = expandedCard === c.unitId;
           const snapshot = persisted ?? toSnapshot(c);
+          // Figures on the card: the issued settlement when there is one.
+          const shown = persisted ?? c;
+          const liveDrift = persisted ? Math.round(c.payableToOwner - persisted.payableToOwner) : 0;
           return (
             <div key={c.unitId} className="bg-white rounded-xl border border-gray-200 shadow-sm p-5 flex flex-col">
               <div className="flex items-start justify-between mb-1">
@@ -324,18 +331,18 @@ export default function CommissionPage() {
 
               {/* Compact waterfall */}
               <dl className="text-sm space-y-1.5">
-                <Row label="Net Sales" value={formatCurrency(c.netSales)} />
+                <Row label="Net Sales" value={formatCurrency(shown.netSales)} />
                 <button onClick={() => setExpandedCard(expanded ? null : c.unitId)} className="w-full flex justify-between text-rose-600 hover:underline">
                   <dt>− Operational costs {expanded ? '▾' : '▸'}</dt>
-                  <dd className="tabular-nums">−{formatCurrency(c.operationalCosts)}</dd>
+                  <dd className="tabular-nums">−{formatCurrency(shown.operationalCosts)}</dd>
                 </button>
                 {expanded && (
                   <div className="pl-3 border-l-2 border-rose-100 space-y-1 text-xs text-gray-500">
-                    <Row small label="Cleaning" value={`−${formatCurrency(c.cleaning)}`} />
-                    <Row small label="Laundry" value={`−${formatCurrency(c.laundry)}`} />
-                    <Row small label="Consumables" value={`−${formatCurrency(c.consumables)}`} />
-                    <Row small label="Subscriptions" value={`−${formatCurrency(c.subscriptions)}`} />
-                    {(c.subscriptionBreakdown ?? []).map((line) => (
+                    <Row small label="Cleaning" value={`−${formatCurrency(shown.cleaning)}`} />
+                    <Row small label="Laundry" value={`−${formatCurrency(shown.laundry)}`} />
+                    <Row small label="Consumables" value={`−${formatCurrency(shown.consumables)}`} />
+                    <Row small label="Subscriptions" value={`−${formatCurrency(shown.subscriptions)}`} />
+                    {(shown.subscriptionBreakdown ?? []).map((line) => (
                       <Row
                         key={line.id}
                         small
@@ -344,15 +351,15 @@ export default function CommissionPage() {
                         className="text-gray-400 pl-3"
                       />
                     ))}
-                    <Row small label="Wear & Tear" value={`−${formatCurrency(c.wearTear)}`} />
-                    <Row small label="Misc" value={`−${formatCurrency(c.misc)}`} />
+                    <Row small label="Wear & Tear" value={`−${formatCurrency(shown.wearTear)}`} />
+                    <Row small label="Misc" value={`−${formatCurrency(shown.misc)}`} />
                   </div>
                 )}
                 <div className="flex justify-between pt-1.5 border-t border-gray-100 font-semibold text-gray-800">
                   <dt>Gross Profit</dt>
-                  <dd className="tabular-nums">{formatCurrency(c.grossProfit)}</dd>
+                  <dd className="tabular-nums">{formatCurrency(shown.grossProfit)}</dd>
                 </div>
-                <Row label={`− Commission (${Math.round(COMMISSION_RATE * 100)}%)`} value={`−${formatCurrency(c.commissionAmount)}`} className="text-amber-700" />
+                <Row label={`− Commission (${Math.round(COMMISSION_RATE * 100)}%)`} value={`−${formatCurrency(shown.commissionAmount)}`} className="text-amber-700" />
               </dl>
 
               {/* A negative payable means costs exceeded net sales. Most often that's
@@ -361,21 +368,27 @@ export default function CommissionPage() {
                   than only in the confirm dialog. */}
               <div
                 className={`mt-3 rounded-lg px-3 py-2.5 flex items-center justify-between ${
-                  c.payableToOwner < 0 ? 'bg-rose-50' : 'bg-emerald-50'
+                  shown.payableToOwner < 0 ? 'bg-rose-50' : 'bg-emerald-50'
                 }`}
               >
                 <span
                   className={`text-xs font-semibold uppercase tracking-wide ${
-                    c.payableToOwner < 0 ? 'text-rose-700' : 'text-emerald-700'
+                    shown.payableToOwner < 0 ? 'text-rose-700' : 'text-emerald-700'
                   }`}
                 >
-                  {c.payableToOwner < 0 ? 'Owner would owe' : 'Payable to owner'}
+                  {shown.payableToOwner < 0 ? 'Owner would owe' : persisted ? 'Issued to owner' : 'Payable to owner'}
                 </span>
-                <span className={`text-lg font-bold ${c.payableToOwner < 0 ? 'text-rose-700' : 'text-emerald-700'}`}>
-                  {formatCurrency(c.payableToOwner)}
+                <span className={`text-lg font-bold ${shown.payableToOwner < 0 ? 'text-rose-700' : 'text-emerald-700'}`}>
+                  {formatCurrency(shown.payableToOwner)}
                 </span>
               </div>
-              {negativePayableWarning(c) && (
+              {persisted && liveDrift !== 0 && (
+                <p className="mt-2 rounded-md bg-amber-50 px-3 py-2 text-[11px] leading-snug text-amber-800">
+                  Issued figures shown. Today&apos;s data would give {formatCurrency(c.payableToOwner)} payable
+                  ({liveDrift > 0 ? '+' : '−'}{formatCurrency(Math.abs(liveDrift))}). Re-issue only if that change should reach the owner.
+                </p>
+              )}
+              {!persisted && negativePayableWarning(c) && (
                 <p className="mt-2 rounded-md bg-rose-50 px-3 py-2 text-[11px] leading-snug text-rose-700">
                   ⚠ {negativePayableWarning(c)!.message}
                 </p>

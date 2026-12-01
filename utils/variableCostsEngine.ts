@@ -28,6 +28,7 @@ import {
   readCostEventsPg,
   readCleaningAdjustmentsPg,
   readManualCleaningEventsPg,
+  readActiveCleaningEventKeysPg,
 } from '@/utils/cleaningDataPg';
 import { readAllReservationOverrides } from '@/utils/reservationOverridesStore';
 import {
@@ -258,6 +259,7 @@ export async function computeVariableCosts(): Promise<VariableCostsResponse | nu
     cleaningRequestsRaw,
     storedCleaningCosts,
     storedLaundryCosts,
+    ledgerActiveKeys,
   ] = await Promise.all([
     redis.get(KEY_CLEANERS_CONFIG),
     fromPg ? readCleaningAssignmentsPg() : redis.get(KEY_CLEANING_ASSIGNMENTS),
@@ -282,6 +284,8 @@ export async function computeVariableCosts(): Promise<VariableCostsResponse | nu
     fromPg
       ? readLaundryAssignmentCostsPg()
       : Promise.resolve({} as Record<string, { amount: number; sets: number | null }>),
+    // The cleaning app's ledger of cleaning events (Postgres only).
+    fromPg ? readActiveCleaningEventKeysPg() : Promise.resolve(null),
   ]);
 
   // Mid-stay cleanings requested in reporting (utils/cleaningRequestsPublish).
@@ -354,6 +358,21 @@ export async function computeVariableCosts(): Promise<VariableCostsResponse | nu
   const validCleaningKeys = new Set<string>(manualCleaningKeySet);
   for (const k of checkoutTaskKeys) if (!dismissedKeySet.has(k)) validCleaningKeys.add(k);
 
+  // THE LEDGER WINS (2026-12). cleaning.cleaning_events holds every cleaning the
+  // cleaning app has seen; one that stopped happening is marked removed with its
+  // reason, one whose booking merely aged out of the Beds24 fetch stays active.
+  // Cost is counted on ACTIVE events only — the same set the cleaning app bills
+  // cleaners on — so history no longer moves when the snapshot or an overlay
+  // changes. The snapshot-derived sets above remain only as the fallback for an
+  // empty ledger / non-Postgres reads.
+  const countsCleaning = (key: string): boolean =>
+    ledgerActiveKeys ? ledgerActiveKeys.has(key) : !hasSnapshot || validCleaningKeys.has(key);
+  const manualLaundryKeys = new Set(manualLaundryEvents.map((m) => `${m.date}|${m.roomId}`));
+  const countsLaundry = (key: string): boolean =>
+    ledgerActiveKeys
+      ? ledgerActiveKeys.has(key) || manualLaundryKeys.has(key)
+      : validLaundryKeys.size === 0 || validLaundryKeys.has(key);
+
   const cleanersConfig = (cleanersRaw ?? { cleaners: [], rates: {}, archived: [] }) as CleanersConfig;
   // Merge archived cleaner rates into the lookup so historical assignments
   // that now reference an archive id still resolve to the correct fee.
@@ -386,14 +405,6 @@ export async function computeVariableCosts(): Promise<VariableCostsResponse | nu
     }
     return lookup[key];
   }
-  function ensureRes(reservationNumber: string): VariableCostEntry {
-    if (!byReservation[reservationNumber]) {
-      byReservation[reservationNumber] = {
-        cleaning: 0, laundry: 0, consumables: 0, wearTear: 0, misc: 0, laundrySets: 0, consumableUnits: 0, wearTearUnits: 0, miscUnits: 0,
-      };
-    }
-    return byReservation[reservationNumber];
-  }
 
   // ── Cleaning: nested assignments[date][roomId] → cleanerId → rate ────────
   //    An assignment only bills when a live checkout task (or manual cleaning)
@@ -404,7 +415,7 @@ export async function computeVariableCosts(): Promise<VariableCostsResponse | nu
     for (const [roomId, cleanerId] of Object.entries(rooms)) {
       if (!cleanerId) continue;
       const key = `${date}|${roomId}`;
-      if (hasSnapshot && !validCleaningKeys.has(key)) continue;
+      if (!countsCleaning(key)) continue;
       // The fee frozen on the row when the cleaner was assigned wins: a later
       // edit of the cleaner's rate card must not re-price history. The rate
       // card is only the fallback for a row that was never priced.
@@ -416,19 +427,19 @@ export async function computeVariableCosts(): Promise<VariableCostsResponse | nu
   }
 
   // ── Manual cleaning events: off-checkout cleanings added in the cleaning
-  //    app. If the operator set a custom price, that overrides any
-  //    assignment-derived rate for the same (date, roomId). If no custom
-  //    price was set, the regular cleaner-assignment rate above (if any)
-  //    is left in place; if neither exists the entry stays at 0.
+  //    app. If the operator set a custom price, that REPLACES any
+  //    assignment-derived rate for the same (date, roomId) — exactly the
+  //    cleaning app's own fee rule. If no custom price was set, the regular
+  //    cleaner-assignment rate above (if any) is left in place; if neither
+  //    exists the entry stays at 0.
+  //    Since 2026-12 a reservation-linked price lands on its date|room cell
+  //    too (it used to go to byReservation only, which Analytics ignored, the
+  //    gross-profit views added on top of the assignment rate, and a stay
+  //    checking out on the 1st lost entirely). One cell, one number, everywhere.
   for (const event of manualCleaningEvents) {
     if (!event?.date || !event?.roomId) continue;
     const hasPrice = typeof event.price === 'number' && event.price > 0;
-    if (event.reservationNumber) {
-      // Reservation-linked manual cleanings attribute their fee directly to
-      // that reservation in byReservation, NOT into the byDateRoom map
-      // (avoids double-counting on the dashboard side).
-      if (hasPrice) ensureRes(event.reservationNumber).cleaning += event.price!;
-    } else if (hasPrice) {
+    if (hasPrice && countsCleaning(`${event.date}|${event.roomId}`)) {
       ensureEntry(event.date, event.roomId).cleaning = event.price!;
     } else {
       // Make sure the cell exists (so the room shows up in reporting even
@@ -459,7 +470,7 @@ export async function computeVariableCosts(): Promise<VariableCostsResponse | nu
     // Skip orphan assignments (cleaning event has since been cancelled).
     // If the snapshot wasn't available the set is empty — fall through and
     // count everything to avoid silently zeroing the dashboard.
-    if (validLaundryKeys.size > 0 && !validLaundryKeys.has(key)) continue;
+    if (!countsLaundry(key)) continue;
     const [date, roomId] = key.split('|');
     if (!date || !roomId) continue;
     const provider = providerById.get(providerId);
