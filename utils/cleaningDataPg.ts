@@ -112,3 +112,72 @@ export async function readConsumableEntriesPg(): Promise<CleaningConsumableEntry
   }
   return out;
 }
+
+// ── Frozen costs (cleaning app stores them on each row since 2026-12) ────────
+//
+// The cleaning app now prices a cleaning / laundry run WHEN IT IS WRITTEN, at
+// the cleaner fee / laundry per-set price valid on that date (effective-dated
+// rate history in cleaning.rate_changes), and stores the result on the row.
+// Reading the stored amount is what stops a later price edit from re-pricing
+// history. A row without an amount (none expected after the 2026-12 backfill)
+// falls back to the rate card in the engine.
+
+/** "date|roomId" → frozen cleaner fee (Kč). Only rows that carry one. */
+export async function readCleaningAssignmentCostsPg(): Promise<Record<string, number>> {
+  const res = await db.execute(
+    sql`SELECT date::text AS date, room_id, amount FROM cleaning.cleaning_assignments WHERE amount IS NOT NULL`,
+  );
+  const out: Record<string, number> = {};
+  for (const r of rowsOf<{ date: string; room_id: string; amount: string | number }>(res)) {
+    if (!r?.date || !r.room_id) continue;
+    const n = Number(r.amount);
+    if (Number.isFinite(n)) out[`${r.date}|${r.room_id}`] = n;
+  }
+  return out;
+}
+
+/** "date|roomId" → frozen laundry cost (Kč) and the sets it covered. */
+export async function readLaundryAssignmentCostsPg(): Promise<Record<string, { amount: number; sets: number | null }>> {
+  const res = await db.execute(
+    sql`SELECT date::text AS date, room_id, amount, sets FROM cleaning.laundry_assignments WHERE amount IS NOT NULL`,
+  );
+  const out: Record<string, { amount: number; sets: number | null }> = {};
+  for (const r of rowsOf<{ date: string; room_id: string; amount: string | number; sets: string | number | null }>(res)) {
+    if (!r?.date || !r.room_id) continue;
+    const amount = Number(r.amount);
+    if (!Number.isFinite(amount)) continue;
+    const sets = r.sets == null ? null : Number(r.sets);
+    out[`${r.date}|${r.room_id}`] = { amount, sets: Number.isFinite(sets) ? sets : null };
+  }
+  return out;
+}
+
+// ── Cost logs moved out of Redis (2026-12) ───────────────────────────────────
+// Each table keeps the cleaning app's original object in `data`, so these
+// return exactly what the Redis keys held.
+
+/** Wear & tear (`baker:wear-tear-events`) or misc (`baker:other-cost-events`). */
+export async function readCostEventsPg(kind: 'wear-tear' | 'misc'): Promise<unknown[]> {
+  const res = await db.execute(
+    sql`SELECT data FROM cleaning.cost_events WHERE kind = ${kind} ORDER BY created_at, id`,
+  );
+  return rowsOf<{ data: unknown }>(res).map((r) => r.data);
+}
+
+/** Per-cleaning surcharges / reductions (`baker:cleaning-adjustments`), keyed "date|roomId". */
+export async function readCleaningAdjustmentsPg(): Promise<Record<string, unknown>> {
+  const res = await db.execute(sql`SELECT date::text AS date, room_id, data FROM cleaning.cleaning_adjustments`);
+  const out: Record<string, unknown> = {};
+  for (const r of rowsOf<{ date: string; room_id: string; data: unknown }>(res)) {
+    if (r?.date && r.room_id) out[`${r.date}|${r.room_id}`] = r.data;
+  }
+  return out;
+}
+
+/** Off-checkout cleanings, incl. any custom price (`baker:manual-cleaning-events`). */
+export async function readManualCleaningEventsPg(): Promise<unknown[]> {
+  const res = await db.execute(
+    sql`SELECT data FROM cleaning.manual_cleaning_events ORDER BY created_at, id`,
+  );
+  return rowsOf<{ data: unknown }>(res).map((r) => r.data);
+}

@@ -23,6 +23,11 @@ import {
   readCleaningAssignmentsPg,
   readLaundryAssignmentsPg,
   readConsumableEntriesPg,
+  readCleaningAssignmentCostsPg,
+  readLaundryAssignmentCostsPg,
+  readCostEventsPg,
+  readCleaningAdjustmentsPg,
+  readManualCleaningEventsPg,
 } from '@/utils/cleaningDataPg';
 import { readAllReservationOverrides } from '@/utils/reservationOverridesStore';
 import {
@@ -224,9 +229,11 @@ export async function computeVariableCosts(): Promise<VariableCostsResponse | nu
   const redis = getRedis();
   if (!redis) return null;
 
-  // The three cleaning-app domains that have moved to Postgres. Everything
-  // else on this route is still Redis-only (cleaner/laundry config, manual
-  // events, subscriptions, wear&tear, misc, no-laundry, dismissed, adjustments).
+  // Cleaning-app data that lives in Postgres: assignments (with their frozen
+  // costs), consumables, and since 2026-12 the cost logs — manual cleanings,
+  // wear & tear, misc, per-cleaning adjustments. Still Redis-only: rate cards
+  // (cleaner/laundry config — only the fallback now), subscriptions, manual
+  // laundry events, no-laundry flags, dismissed cleanings.
   const fromPg = readsCleaningFromPostgres();
 
   // Fetch all keys in parallel — schedule snapshot lets us validate that
@@ -249,25 +256,32 @@ export async function computeVariableCosts(): Promise<VariableCostsResponse | nu
     cleaningAdjustmentsRaw,
     overridesRaw,
     cleaningRequestsRaw,
+    storedCleaningCosts,
+    storedLaundryCosts,
   ] = await Promise.all([
     redis.get(KEY_CLEANERS_CONFIG),
     fromPg ? readCleaningAssignmentsPg() : redis.get(KEY_CLEANING_ASSIGNMENTS),
-    redis.get(KEY_MANUAL_CLEANING_EVENTS),
+    fromPg ? readManualCleaningEventsPg() : redis.get(KEY_MANUAL_CLEANING_EVENTS),
     redis.get(KEY_LAUNDRY_CONFIG),
     fromPg ? readLaundryAssignmentsPg() : redis.get(KEY_LAUNDRY_ASSIGNMENTS),
     redis.get('baker:laundry-sets'),
     redis.get('baker:manual-laundry-events'),
     fromPg ? readConsumableEntriesPg() : redis.get(KEY_CONSUMABLE_ENTRIES),
     redis.get(KEY_FIXED_COSTS_CONFIG),
-    redis.get(KEY_WEAR_TEAR_EVENTS),
-    redis.get(KEY_MISC_EVENTS),
+    fromPg ? readCostEventsPg('wear-tear') : redis.get(KEY_WEAR_TEAR_EVENTS),
+    fromPg ? readCostEventsPg('misc') : redis.get(KEY_MISC_EVENTS),
     redis.get('baker:no-laundry-cleanings'),
     redis.get('baker:dismissed-cleanings'),
-    redis.get('baker:cleaning-adjustments'),
+    fromPg ? readCleaningAdjustmentsPg() : redis.get('baker:cleaning-adjustments'),
     // Stay links (utils/stayLinkCleanings) — a failed read means "no links",
     // which only ever counts a cleaning, never hides one.
     readAllReservationOverrides<StayLinkOverrideRef>().catch(() => ({} as Record<string, StayLinkOverrideRef>)),
     redis.get<Record<string, RequestedCleaning[]>>(CLEANING_REQUESTS_KEY).catch(() => null),
+    // Costs frozen on each row by the cleaning app (Postgres only).
+    fromPg ? readCleaningAssignmentCostsPg() : Promise.resolve({} as Record<string, number>),
+    fromPg
+      ? readLaundryAssignmentCostsPg()
+      : Promise.resolve({} as Record<string, { amount: number; sets: number | null }>),
   ]);
 
   // Mid-stay cleanings requested in reporting (utils/cleaningRequestsPublish).
@@ -391,7 +405,10 @@ export async function computeVariableCosts(): Promise<VariableCostsResponse | nu
       if (!cleanerId) continue;
       const key = `${date}|${roomId}`;
       if (hasSnapshot && !validCleaningKeys.has(key)) continue;
-      const rate = cleanersConfig.rates[cleanerId]?.[roomId] ?? 0;
+      // The fee frozen on the row when the cleaner was assigned wins: a later
+      // edit of the cleaner's rate card must not re-price history. The rate
+      // card is only the fallback for a row that was never priced.
+      const rate = storedCleaningCosts[key] ?? cleanersConfig.rates[cleanerId]?.[roomId] ?? 0;
       if (rate > 0) {
         ensureEntry(date, roomId).cleaning = rate;
       }
@@ -447,11 +464,13 @@ export async function computeVariableCosts(): Promise<VariableCostsResponse | nu
     if (!date || !roomId) continue;
     const provider = providerById.get(providerId);
     if (!provider) continue;
-    const cost = laundryCostForAssignment(provider, roomId, laundrySets.setsPerRoom, laundryConfig.rates);
+    // Frozen cost + sets on the row win over today's price list (see above).
+    const stored = storedLaundryCosts[key];
+    const cost = stored ? stored.amount : laundryCostForAssignment(provider, roomId, laundrySets.setsPerRoom, laundryConfig.rates);
     if (cost > 0) {
       const e = ensureEntry(date, roomId);
       e.laundry = cost;
-      e.laundrySets = (e.laundrySets ?? 0) + (laundrySets.setsPerRoom[roomId] ?? 1);
+      e.laundrySets = (e.laundrySets ?? 0) + (stored?.sets ?? laundrySets.setsPerRoom[roomId] ?? 1);
     }
   }
 
