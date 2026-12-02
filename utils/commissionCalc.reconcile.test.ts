@@ -252,3 +252,22 @@ describe('room moves', () => {
     ]);
   });
 });
+
+describe('commission is never negative', () => {
+  const O308 = COMMISSION_UNITS.find((u) => u.id === 'O.308')!;
+
+  it('charges 0 commission on a loss month and leaves the whole loss with the owner', () => {
+    // May 2026 O.308: no stays, one prep cleaning on the 31st → GP −500.
+    const s = computeSettlement(O308, '2026-05', [], costs(['2026-05-31|674672']));
+    expect(s.grossProfit).toBeLessThan(0);
+    expect(s.commissionAmount).toBe(0);
+    expect(s.payableToOwner).toBe(s.grossProfit);
+  });
+
+  it('still takes 25% of a profitable month', () => {
+    const s = settle([res({ room: 'K.102', checkInDate: '2026-09-10', checkOutDate: '2026-09-12' })], []);
+    expect(s.grossProfit).toBeGreaterThan(0);
+    expect(s.commissionAmount).toBeCloseTo(s.grossProfit * 0.25);
+    expect(s.payableToOwner).toBeCloseTo(s.grossProfit * 0.75);
+  });
+});

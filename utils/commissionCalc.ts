@@ -26,12 +26,13 @@ import type { ClosedRevenueMonth } from '@/types/revenueLedger';
 
 /**
  * Flags a settlement whose payable has gone negative, i.e. costs exceeded net
- * sales. `payableToOwner` is `grossProfit × 0.75`, so this happens whenever
- * `operationalCosts > netSales`.
+ * sales. Commission is `max(0, grossProfit) × 25%`, so on a loss the owner
+ * carries the whole gross profit (`payableToOwner = grossProfit`), and this
+ * happens whenever `operationalCosts > netSales`.
  *
  * The case that matters is `netSales === 0` with real costs: a thin or empty
  * bookings sync produces exactly that on its own, because costs come from
- * independent cleaning-app keys, and it renders as the owner owing us 75% of the
+ * independent cleaning-app keys, and it renders as the owner owing us all of the
  * month's costs. A genuinely closed month with subscriptions still running is
  * also legitimately negative, so this is a WARNING and never a hard ban — but
  * issued settlements are final by policy, so it must not happen by accident.
@@ -364,7 +365,9 @@ export function computeSettlement(
 
   const commissionRate = unitCommissionRate(unit);
   const grossProfit = share(poolGrossProfit);
-  const commissionAmount = grossProfit * commissionRate;
+  // Commission is a share of PROFIT, never a credit back to the owner: a
+  // loss-making month earns BHA nothing and the owner carries the full loss.
+  const commissionAmount = Math.max(0, grossProfit) * commissionRate;
   // A BHA-owned apartment has no external owner, so its gross profit simply
   // stays in the business — the payout line is 0, not "the owner keeps 100%".
   const payableToOwner = unit.bhaOwned ? 0 : grossProfit - commissionAmount;
