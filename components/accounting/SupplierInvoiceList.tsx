@@ -78,16 +78,41 @@ function StatusBadge({ status, settlementGroupId }: { status: SupplierInvoiceSta
   );
 }
 
-type SortCol = 'invoiceDate' | 'dueDate';
+type SortCol = 'invoiceDate' | 'dueDate' | 'amount';
+
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+/** 'YYYY-MM-DD' → 'Oct-09-2026' (unambiguous month name). Anything else passes through. */
+export function formatInvoiceDate(iso: string | undefined | null): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso ?? '');
+  if (!m) return iso ?? '';
+  const month = MONTHS[Number(m[2]) - 1];
+  return month ? `${month}-${m[3]}-${m[1]}` : iso!;
+}
+
+/**
+ * Rough CZK value used ONLY to order the Amount column when currencies are mixed
+ * (so 24 USD doesn't sort below 119 Kč). Never shown or summed.
+ */
+const APPROX_CZK_PER_UNIT: Record<string, number> = { EUR: 25, USD: 23, GBP: 29, CHF: 26, PLN: 6 };
+function sortableAmount(inv: SupplierInvoice): number {
+  const cur = inv.invoiceCurrency;
+  if (!cur || cur === 'CZK') return inv.amountCZK;
+  return inv.amountCZK * (APPROX_CZK_PER_UNIT[cur] ?? 1);
+}
 
 interface Props {
   invoices: SupplierInvoice[]; // already filtered by parent
   onEdit: (inv: SupplierInvoice) => void;
   onDelete: (id: string) => void;
   onReuploadDrive?: (inv: SupplierInvoice, file: File) => void;
+  /** Invoice ids whose supplier is known — whitelisted, in the supplier registry, or a repeat supplier */
+  knownSupplierInvoiceIds?: Set<string>;
+  /** Row to flash + mark (e.g. opened from the VAT-rates alert) */
+  highlightId?: string | null;
 }
 
-export default function SupplierInvoiceList({ invoices, onEdit, onDelete, onReuploadDrive }: Props) {
+export default function SupplierInvoiceList({ invoices, onEdit, onDelete, onReuploadDrive, knownSupplierInvoiceIds, highlightId }: Props) {
   const { categories } = useCategories();
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [pendingReupload, setPendingReupload] = useState<SupplierInvoice | null>(null);
@@ -119,6 +144,10 @@ export default function SupplierInvoiceList({ invoices, onEdit, onDelete, onReup
   }
 
   const sorted = [...invoices].sort((a, b) => {
+    if (sortCol === 'amount') {
+      const d = sortableAmount(a) - sortableAmount(b);
+      return sortDir === 'asc' ? d : -d;
+    }
     const av = sortCol === 'dueDate' ? (a.dueDate ?? '') : a.invoiceDate;
     const bv = sortCol === 'dueDate' ? (b.dueDate ?? '') : b.invoiceDate;
     // Empty due dates sink to bottom regardless of direction
@@ -170,6 +199,9 @@ export default function SupplierInvoiceList({ invoices, onEdit, onDelete, onReup
   const totalCZK = sorted
     .filter((inv) => !inv.invoiceCurrency || inv.invoiceCurrency === 'CZK')
     .reduce((s, inv) => s + inv.amountCZK, 0);
+  const totalVatCZK = sorted
+    .filter((inv) => !inv.invoiceCurrency || inv.invoiceCurrency === 'CZK')
+    .reduce((s, inv) => s + (inv.vatAmountCZK ?? 0), 0);
 
   return (
     <div>
@@ -191,7 +223,13 @@ export default function SupplierInvoiceList({ invoices, onEdit, onDelete, onReup
               <th className="text-left py-2 px-3 text-xs font-semibold text-gray-500 uppercase tracking-wide">Supplier</th>
               <th className="text-left py-2 px-3 text-xs font-semibold text-gray-500 uppercase tracking-wide">Invoice #</th>
               <th className="text-left py-2 px-3 text-xs font-semibold text-gray-500 uppercase tracking-wide">Category</th>
-              <th className="text-right py-2 px-3 text-xs font-semibold text-gray-500 uppercase tracking-wide">Amount</th>
+              <th className="text-right py-2 px-3 text-xs font-semibold text-gray-500 uppercase tracking-wide">
+                <button onClick={() => toggleSort('amount')} className="ml-auto flex items-center uppercase hover:text-gray-800"
+                  title="Total incl. VAT — click to sort (foreign currencies ordered at an approximate CZK value)">
+                  Amount <SortArrow col="amount" />
+                </button>
+              </th>
+              <th className="text-right py-2 px-3 text-xs font-semibold text-gray-500 uppercase tracking-wide">VAT</th>
               <th className="text-center py-2 px-3 text-xs font-semibold text-gray-500 uppercase tracking-wide">Status</th>
               <th className="text-center py-2 px-3 text-xs font-semibold text-gray-500 uppercase tracking-wide">Drive</th>
               <th className="text-center py-2 px-3 text-xs font-semibold text-gray-500 uppercase tracking-wide">Src</th>
@@ -203,21 +241,29 @@ export default function SupplierInvoiceList({ invoices, onEdit, onDelete, onReup
               const isCredit = inv.documentType === 'credit_note';
               const credits = creditNotesOf.get(inv.id) ?? [];
               const net = inv.amountCZK + credits.reduce((s, c) => s + c.amountCZK, 0);
+              const known = knownSupplierInvoiceIds?.has(inv.id) ?? false;
+              const highlighted = highlightId === inv.id;
               return (
               <tr
                 key={inv.id}
-                className={`hover:bg-gray-50 group cursor-pointer ${nested ? 'bg-rose-50/40' : ''}`}
+                id={`supplier-invoice-${inv.id}`}
+                className={`hover:bg-gray-50 group cursor-pointer scroll-mt-24 ${nested ? 'bg-rose-50/40' : ''} ${highlighted ? '!bg-amber-50 outline outline-2 -outline-offset-2 outline-amber-300' : ''}`}
                 onClick={() => onEdit(inv)}
               >
                 <td className={`py-2.5 px-3 text-gray-700 whitespace-nowrap ${nested ? 'pl-8' : ''}`}>
-                  {nested && <span className="text-rose-400 mr-1">↳</span>}{inv.invoiceDate}
+                  {nested && <span className="text-rose-400 mr-1">↳</span>}{formatInvoiceDate(inv.invoiceDate)}
                 </td>
                 <td className="py-2.5 px-3 text-gray-500 whitespace-nowrap text-xs">
-                  {inv.dueDate ?? <span className="text-gray-300">—</span>}
+                  {inv.dueDate ? formatInvoiceDate(inv.dueDate) : <span className="text-gray-300">—</span>}
                 </td>
-                <td className="py-2.5 px-3">
-                  <div className="font-medium text-gray-800">{inv.supplierName}</div>
-                  {inv.supplierICO && <div className="text-xs text-gray-400">IČO {inv.supplierICO}</div>}
+                <td className="py-2 px-3">
+                  <div
+                    className={`inline-block max-w-[16rem] rounded-md px-2 py-1 ${known ? 'bg-sky-50 ring-1 ring-sky-100' : 'bg-amber-50/70 ring-1 ring-amber-100'}`}
+                    title={known ? 'Known supplier (whitelisted or repeat)' : 'New / one-off supplier'}
+                  >
+                    <div className={`text-[13px] font-semibold leading-snug ${known ? 'text-sky-950' : 'text-gray-900'}`}>{inv.supplierName}</div>
+                    {inv.supplierICO && <div className="text-[11px] text-gray-500 tabular-nums">IČO {inv.supplierICO}</div>}
+                  </div>
                 </td>
                 <td className="py-2.5 px-3 text-gray-600 font-mono text-xs">
                   {inv.invoiceNumber}
@@ -252,6 +298,9 @@ export default function SupplierInvoiceList({ invoices, onEdit, onDelete, onReup
                       </span>
                     </div>
                   )}
+                </td>
+                <td className={`py-2.5 px-3 text-right whitespace-nowrap tabular-nums ${inv.vatAmountCZK ? (isCredit ? 'text-rose-500' : 'text-gray-600') : 'text-gray-300'}`}>
+                  {formatAmount(inv.vatAmountCZK ?? 0, inv.invoiceCurrency)}
                 </td>
                 <td className="py-2.5 px-3 text-center">
                   <StatusBadge status={inv.status} settlementGroupId={inv.settlementGroupId} />
@@ -302,6 +351,9 @@ export default function SupplierInvoiceList({ invoices, onEdit, onDelete, onReup
               </td>
               <td className="py-2.5 px-3 text-right font-semibold text-gray-800">
                 {formatCurrency(totalCZK)}{hasForeignCurrency && <span className="ml-1 text-xs font-normal text-gray-400">+ foreign</span>}
+              </td>
+              <td className="py-2.5 px-3 text-right font-medium text-gray-600 whitespace-nowrap">
+                {formatCurrency(totalVatCZK)}
               </td>
               <td colSpan={4} />
             </tr>

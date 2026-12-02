@@ -8,7 +8,7 @@ import type {
   WhitelistedSupplier,
 } from '@/types/supplierInvoice';
 import { PieChart, Pie, Cell, Tooltip, ResponsiveContainer, Legend } from 'recharts';
-import SupplierInvoiceList from './SupplierInvoiceList';
+import SupplierInvoiceList, { formatInvoiceDate } from './SupplierInvoiceList';
 import InvoiceImportModal, { type ImportQueueItem } from './InvoiceImportModal';
 import InvoiceReviewDrawer from './InvoiceReviewDrawer';
 import CategoryManager from './CategoryManager';
@@ -309,8 +309,10 @@ export default function AccountingPage() {
     total: number;
     derived: number;
     reread: number;
-    manual: Array<{ label: string; reason: string }>;
+    manual: Array<{ id: string; label: string; reason: string }>;
   } | null>(null);
+  /** Row flashed in the list after jumping to it from an alert */
+  const [highlightId, setHighlightId] = useState<string | null>(null);
   const abortQueueRef = useRef(false);
   const { categories } = useCategories();
   const [filters, setFilters] = useState({
@@ -348,6 +350,21 @@ export default function AccountingPage() {
     () => filteredInvoices.filter((inv) => !!inv.vatAmountCZK && !(inv.vatBreakdown && inv.vatBreakdown.length > 0)),
     [filteredInvoices],
   );
+
+  // Invoices whose supplier is "known": whitelisted / in the supplier registry, or a
+  // repeat supplier (2+ documents across ALL invoices, matched by IČO, else by name)
+  const knownSupplierInvoiceIds = useMemo(() => {
+    const keyOf = (inv: SupplierInvoice) => normalizeIco(inv.supplierICO) || `n:${inv.supplierName.trim().toLowerCase()}`;
+    const counts = new Map<string, number>();
+    for (const inv of invoices) counts.set(keyOf(inv), (counts.get(keyOf(inv)) ?? 0) + 1);
+    const ids = new Set<string>();
+    for (const inv of invoices) {
+      if ((counts.get(keyOf(inv)) ?? 0) >= 2 ||
+          !!findKnownSupplier(inv.supplierName, inv.supplierICO) ||
+          matchWhitelist(inv.supplierName, inv.supplierICO, whitelist)) ids.add(inv.id);
+    }
+    return ids;
+  }, [invoices, whitelist]);
 
   // Invoices that can be recovered to Drive: missing a Drive copy but linked to a Gmail message
   const missingDriveCount = useMemo(
@@ -788,10 +805,10 @@ export default function AccountingPage() {
   /** Fill the per-rate VAT split for every invoice in the current view that lacks it */
   async function handleFillVatRates() {
     const todo = missingVatSplit;
-    const state = { running: true, done: 0, total: todo.length, derived: 0, reread: 0, manual: [] as Array<{ label: string; reason: string }> };
+    const state = { running: true, done: 0, total: todo.length, derived: 0, reread: 0, manual: [] as Array<{ id: string; label: string; reason: string }> };
     setVatFill({ ...state });
     for (const inv of todo) {
-      const label = `${inv.supplierName} #${inv.invoiceNumber} (${inv.invoiceDate})`;
+      const label = `${inv.supplierName} #${inv.invoiceNumber} (${formatInvoiceDate(inv.invoiceDate)})`;
       try {
         const res = await fetch(`/api/supplier-invoices/${inv.id}/vat-breakdown`, { method: 'POST' });
         const out = await res.json() as {
@@ -803,10 +820,10 @@ export default function AccountingPage() {
           if (out.status === 'derived') state.derived += 1; else state.reread += 1;
           setInvoices((prev) => prev.map((e) => (e.id === inv.id ? { ...e, vatBreakdown: out.vatBreakdown } : e)));
         } else if (out.status === 'manual' || !res.ok) {
-          state.manual.push({ label, reason: out.reason ?? 'Failed' });
+          state.manual.push({ id: inv.id, label, reason: out.reason ?? 'Failed' });
         }
       } catch {
-        state.manual.push({ label, reason: 'Request failed' });
+        state.manual.push({ id: inv.id, label, reason: 'Request failed' });
       }
       state.done += 1;
       setVatFill({ ...state, manual: [...state.manual] });
@@ -834,6 +851,17 @@ export default function AccountingPage() {
     } finally {
       setBackfilling(false);
     }
+  }
+
+  /** From an alert: scroll the row into view, flash it, and open its drawer */
+  function jumpToInvoice(id: string) {
+    const inv = invoices.find((i) => i.id === id);
+    if (!inv) return;
+    setHighlightId(id);
+    const row = document.getElementById(`supplier-invoice-${id}`);
+    // instant: a smooth scroll gets cut off when the drawer opens on top
+    if (row) row.scrollIntoView({ behavior: 'instant', block: 'center' });
+    handleEdit(inv);
   }
 
   function handleEdit(inv: SupplierInvoice) {
@@ -1029,8 +1057,20 @@ export default function AccountingPage() {
             {vatFill.manual.length > 0 && (
               <div className="mt-1 text-xs text-amber-800">
                 <p className="font-medium">{vatFill.manual.length} need the split entered by hand — open each and fill &quot;VAT by rate&quot;:</p>
-                <ul className="list-disc pl-4 max-h-32 overflow-y-auto">
-                  {vatFill.manual.map((m, i) => <li key={i}>{m.label} — {m.reason}</li>)}
+                <ul className="list-disc pl-4 max-h-40 overflow-y-auto">
+                  {vatFill.manual.map((m) => {
+                    const fixed = !!invoices.find((i) => i.id === m.id)?.vatBreakdown?.length;
+                    return (
+                      <li key={m.id}>
+                        <button type="button" onClick={() => jumpToInvoice(m.id)}
+                          title="Open this invoice"
+                          className={`text-left hover:underline underline-offset-2 ${fixed ? 'text-emerald-700 line-through decoration-emerald-400' : 'hover:text-amber-950'} ${highlightId === m.id ? 'font-semibold' : ''}`}>
+                          {m.label}
+                        </button>
+                        {fixed ? <span className="text-emerald-700"> — ✓ split entered</span> : <> — {m.reason}</>}
+                      </li>
+                    );
+                  })}
                 </ul>
               </div>
             )}
@@ -1221,7 +1261,8 @@ export default function AccountingPage() {
             <div className="w-6 h-6 border-2 border-indigo-600 border-t-transparent rounded-full animate-spin" />
           </div>
         ) : (
-          <SupplierInvoiceList invoices={filteredInvoices} onEdit={handleEdit} onDelete={handleDelete} onReuploadDrive={handleReuploadDrive} />
+          <SupplierInvoiceList invoices={filteredInvoices} onEdit={handleEdit} onDelete={handleDelete} onReuploadDrive={handleReuploadDrive}
+            knownSupplierInvoiceIds={knownSupplierInvoiceIds} highlightId={highlightId} />
         )}
       </div>
 
