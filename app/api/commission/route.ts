@@ -2,10 +2,10 @@ import { NextRequest, NextResponse } from 'next/server';
 import { auth } from '@/auth';
 import { requireAccess } from '@/utils/authGuard';
 import type { CommissionSettlement } from '@/types/commissionSettlement';
-import { negativePayableWarning, type ComputedSettlement } from '@/utils/commissionCalc';
+import { negativePayableWarning, unitRevenueFromLedger, type ComputedSettlement } from '@/utils/commissionCalc';
 import { getCommissionUnit } from '@/utils/commissionConfig';
 import { readAllCommissionSettlements, writeAllCommissionSettlements } from '@/utils/commissionSettlementsStore';
-import { isRevenueMonthClosed } from '@/data-access/revenueLedgerSync';
+import { readClosedRevenueMonths } from '@/data-access/revenueLedgerSync';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
@@ -48,7 +48,8 @@ export async function POST(req: NextRequest) {
    * the client's body verbatim — so the "no statement for an owner-less room"
    * rule has to live here, not just in the hidden Issue button.
    */
-  if (!getCommissionUnit(body.unitId)) {
+  const unit = getCommissionUnit(body.unitId);
+  if (!unit) {
     return NextResponse.json(
       { error: `${body.unitId} is BHA-owned — there is no owner to issue a settlement to.` },
       { status: 400 },
@@ -61,11 +62,31 @@ export async function POST(req: NextRequest) {
    * change only through an admin-approved adjustment booked into a later
    * month, so an issued statement always matches the closed ledger.
    */
-  if (!(await isRevenueMonthClosed(body.month))) {
+  const [closed] = await readClosedRevenueMonths(body.month);
+  if (!closed) {
     return NextResponse.json(
       {
         error: `Close ${body.month} first (the "Close month" card at the top of Commission). Statements are issued from a closed month only.`,
         code: 'month-open',
+      },
+      { status: 409 },
+    );
+  }
+
+  /**
+   * ...and FROM the closed month's figures (P3). The body is the client's
+   * computation, so a tab loaded before the close (or one whose closed-month
+   * fetch failed) would otherwise issue live revenue for a closed month.
+   * Compared to the haléř; costs are not checked — the close locks revenue only.
+   */
+  const frozen = unitRevenueFromLedger(unit, closed);
+  const lines = ['gbv', 'otaCommission', 'paymentFees', 'netSales'] as const;
+  if (lines.some((k) => typeof body[k] !== 'number' || Math.abs(body[k] - frozen[k]) > 0.01)) {
+    const kc = (n: number) => `${n.toLocaleString('cs-CZ', { maximumFractionDigits: 2 })} Kč`;
+    return NextResponse.json(
+      {
+        error: `This statement's revenue (net sales ${kc(Number(body.netSales) || 0)}) is not ${body.month}'s closed figure (${kc(frozen.netSales)}). Reload the Commission tab and issue again.`,
+        code: 'revenue-not-frozen',
       },
       { status: 409 },
     );
@@ -93,10 +114,11 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: negative.message, code: negative.code }, { status: 409 });
   }
 
-  // Strip the transport-only flags so neither is persisted into the snapshot.
-  const { force: _force, acknowledgeNegative: _ack, ...computed } = body;
+  // Strip the transport-only flags so none is persisted into the snapshot.
+  const { force: _force, acknowledgeNegative: _ack, revenueClosedAt: _closedAt, ...computed } = body;
   void _force;
   void _ack;
+  void _closedAt;
 
   const settlement: CommissionSettlement = {
     ...computed,

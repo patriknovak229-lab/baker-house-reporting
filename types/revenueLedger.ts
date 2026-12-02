@@ -47,6 +47,19 @@ export interface ApartmentTotals {
   adjustments: number;
 }
 
+/**
+ * A closed month's revenue exactly as frozen at close (revenue_months.totals,
+ * keyed by physical apartment, adjustments booked into the month included).
+ * The readers (Commission cards, annual overview) take a closed month's
+ * revenue from here and nowhere else — P3 of docs/durable-revenue-plan.md.
+ */
+export interface ClosedRevenueMonth {
+  month: string;
+  closedAt: string;
+  closedBy: string | null;
+  totals: Record<string, ApartmentTotals>;
+}
+
 export interface RevenueMonthOverview {
   month: string;
   currentMonth: string;

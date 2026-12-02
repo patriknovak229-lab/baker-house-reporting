@@ -9,13 +9,15 @@
  * opens only the part they care about instead of reading a wall of numbers.
  *
  * Sits under the monthly settlement cards on the Commission tab. Figures come
- * from `buildAnnualOverview` — frozen issued settlements where they exist, live
- * recomputation elsewhere.
+ * from `buildAnnualOverview` — issued settlements where they exist, the frozen
+ * revenue ledger for a closed month, live recomputation elsewhere. A month is
+ * green (✓, counted in Total / Avg) exactly when it is closed.
  */
 import { useMemo, useState } from 'react';
 import type { Reservation } from '@/types/reservation';
 import type { CommissionSettlement } from '@/types/commissionSettlement';
 import type { VariableCostBundle } from '@/utils/commissionCalc';
+import type { ClosedRevenueMonth } from '@/types/revenueLedger';
 import {
   buildAnnualOverview,
   annualLineTree,
@@ -58,10 +60,13 @@ export default function AnnualCommissionTable({
   reservations,
   costs,
   settlements,
+  closedMonths,
 }: {
   reservations: Reservation[];
   costs: VariableCostBundle | null;
   settlements: CommissionSettlement[];
+  /** Closed revenue months — their revenue is shown frozen, and only they count. */
+  closedMonths: ClosedRevenueMonth[];
 }) {
   const currentYear = new Date().getFullYear();
   const [year, setYear] = useState(currentYear);
@@ -78,13 +83,13 @@ export default function AnnualCommissionTable({
     });
 
   const years = useMemo(
-    () => availableYears(settlements, reservations, currentYear),
-    [settlements, reservations, currentYear],
+    () => availableYears(settlements, reservations, currentYear, closedMonths),
+    [settlements, reservations, currentYear, closedMonths],
   );
 
   const overview = useMemo(
-    () => (costs ? buildAnnualOverview(year, reservations, costs, settlements) : null),
-    [year, reservations, costs, settlements],
+    () => (costs ? buildAnnualOverview(year, reservations, costs, settlements, closedMonths) : null),
+    [year, reservations, costs, settlements, closedMonths],
   );
 
   async function handleExport() {
@@ -166,10 +171,10 @@ export default function AnnualCommissionTable({
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1 px-5 py-2.5 border-b border-gray-100 text-[11px] text-gray-500">
         <span className="inline-flex items-center gap-1">
           <span className="text-emerald-600 font-semibold">✓</span>
-          reliable month — <b className="font-semibold">Total and Avg / mo count these only</b>
+          closed month — revenue frozen in the ledger · <b className="font-semibold">Total and Avg / mo count these only</b>
         </span>
         <span className="text-gray-400">
-          greyed months are shown but excluded: not yet finished, awaiting backfill, or not yet settled
+          greyed months are still open: live figures that can change until the month is closed
         </span>
         {overview.uncoveredMonths.length > 0 && (
           <span className="text-amber-700">
@@ -256,7 +261,7 @@ function RoomRows({
               </span>
             )}
             <span
-              title={`Total and Avg / mo cover ${row.reliableCount} reliable month${row.reliableCount === 1 ? '' : 's'}; greyed months are excluded pending backfill`}
+              title={`Total and Avg / mo cover ${row.reliableCount} closed month${row.reliableCount === 1 ? '' : 's'}; greyed months are still open and excluded`}
               className={`text-[10px] font-semibold px-1.5 py-px rounded-full ${
                 partial ? 'bg-amber-100 text-amber-700' : 'bg-emerald-100 text-emerald-700'
               }`}

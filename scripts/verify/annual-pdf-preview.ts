@@ -12,6 +12,7 @@ import type { Reservation } from '@/types/reservation';
 import { computeVariableCosts } from '@/utils/variableCostsEngine';
 import { readAllCommissionSettlements } from '@/utils/commissionSettlementsStore';
 import { buildAnnualOverview } from '@/utils/commissionYear';
+import { readClosedRevenueMonths } from '@/data-access/revenueLedgerSync';
 import { buildAnnualOverviewHTML } from '@/utils/annualStatementHtml';
 import { generatePDF } from '@/utils/pdfGenerate';
 
@@ -55,6 +56,7 @@ async function main() {
   const costs = await computeVariableCosts();
   if (!costs) throw new Error('Redis not configured — cannot read cleaning-app costs');
   const settlements = await readAllCommissionSettlements();
+  const closedMonths = await readClosedRevenueMonths();
 
   const overview = buildAnnualOverview(
     year,
@@ -67,6 +69,7 @@ async function main() {
       dismissedCleaningKeys: costs.dismissedCleaningKeys,
     },
     settlements,
+    closedMonths,
   );
 
   console.log(`year=${year} activeMonths=${overview.activeMonths} rooms=${overview.rows.length}`);

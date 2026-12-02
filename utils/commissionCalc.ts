@@ -22,6 +22,7 @@ import {
 } from '@/utils/commissionConfig';
 import { ROOM_TO_BEDS24_ID, BEDS24_ID_TO_ROOM } from '@/utils/variableCostsShared';
 import type { CommissionSettlement, CleaningBreakdown } from '@/types/commissionSettlement';
+import type { ClosedRevenueMonth } from '@/types/revenueLedger';
 
 /**
  * Flags a settlement whose payable has gone negative, i.e. costs exceeded net
@@ -212,7 +213,55 @@ export function cleaningStatusNote(b: CleaningBreakdown): string {
 export type ComputedSettlement = Omit<
   CommissionSettlement,
   'id' | 'status' | 'bankTransactionId' | 'reconciledAt' | 'createdAt' | 'createdBy'
-> & { cleaningBreakdown: CleaningBreakdown };
+> & {
+  cleaningBreakdown: CleaningBreakdown;
+  /** Set when the revenue lines came from the closed revenue ledger (the
+   *  month's close time); absent when they are a live recomputation. */
+  revenueClosedAt?: string;
+};
+
+/** The revenue half of the waterfall. */
+export interface RevenueLines {
+  gbv: number;
+  otaCommission: number;
+  paymentFees: number;
+  netSales: number;
+}
+
+/**
+ * A closed month's revenue for a set of physical rooms, straight from the
+ * frozen close totals — undivided, like `roomsGrossProfit`. A room with no
+ * entry earned nothing that month.
+ */
+export function frozenRevenueForRooms(closed: ClosedRevenueMonth, rooms: readonly string[]): RevenueLines {
+  const out: RevenueLines = { gbv: 0, otaCommission: 0, paymentFees: 0, netSales: 0 };
+  for (const room of rooms) {
+    const t = closed.totals[room];
+    if (!t) continue;
+    out.gbv += t.gbv;
+    out.otaCommission += t.otaCommission;
+    out.paymentFees += t.paymentFee;
+    out.netSales += t.netSales;
+  }
+  return out;
+}
+
+/**
+ * The revenue a unit's statement must carry for a closed month: its rooms'
+ * frozen totals, pooled and divided exactly as `computeSettlement` does. The
+ * Issue route checks the posted statement against this.
+ */
+export function unitRevenueFromLedger(unit: CommissionUnit, closed: ClosedRevenueMonth): RevenueLines {
+  const rooms = unit.mode === 'urban-pool' ? URBAN_POOL_ROOMS : [unit.room];
+  const divisor = unit.mode === 'urban-pool' ? URBAN_POOL_DIVISOR : 1;
+  const f = frozenRevenueForRooms(closed, rooms);
+  return {
+    gbv: f.gbv / divisor,
+    otaCommission: f.otaCommission / divisor,
+    paymentFees: f.paymentFees / divisor,
+    netSales: f.netSales / divisor,
+  };
+}
 
 /**
  * The gross-profit waterfall for a set of physical rooms over one month.
@@ -254,12 +303,29 @@ export function computeSettlement(
   month: string,
   reservations: Reservation[],
   costs: VariableCostBundle,
+  /**
+   * The month's close record, when it is closed. Its revenue then comes from
+   * the frozen totals rather than the loaded bookings — so a closed month
+   * shows its figures even outside the booking window, and a late Beds24 edit
+   * can't move them. Costs stay live: the close locks revenue only (D13).
+   */
+  closed?: ClosedRevenueMonth | null,
 ): ComputedSettlement {
   const range = monthRange(month);
   const rooms = unit.mode === 'urban-pool' ? URBAN_POOL_ROOMS : [unit.room];
   const divisor = unit.mode === 'urban-pool' ? URBAN_POOL_DIVISOR : 1;
 
   const t = roomsGrossProfit(rooms, month, reservations, costs);
+  const frozen = closed && closed.month === month ? frozenRevenueForRooms(closed, rooms) : null;
+  const revenue: RevenueLines = frozen ?? {
+    gbv: t.gbv,
+    otaCommission: t.otaCommission,
+    paymentFees: t.paymentFees,
+    netSales: t.netSales,
+  };
+  // Same definition as the engine's (net sales − operational costs), so an
+  // open month comes out identical to t.grossProfit.
+  const poolGrossProfit = revenue.netSales - t.totalVariableCosts;
 
   /**
    * Guests whose last night was in the previous month check out on the 1st.
@@ -297,7 +363,7 @@ export function computeSettlement(
   const share = (v: number) => v / divisor;
 
   const commissionRate = unitCommissionRate(unit);
-  const grossProfit = share(t.grossProfit);
+  const grossProfit = share(poolGrossProfit);
   const commissionAmount = grossProfit * commissionRate;
   // A BHA-owned apartment has no external owner, so its gross profit simply
   // stays in the business — the payout line is 0, not "the owner keeps 100%".
@@ -345,10 +411,10 @@ export function computeSettlement(
     periodStart: range.start,
     periodEnd: range.end,
 
-    gbv: share(t.gbv),
-    otaCommission: share(t.otaCommission),
-    paymentFees: share(t.paymentFees),
-    netSales: share(t.netSales),
+    gbv: share(revenue.gbv),
+    otaCommission: share(revenue.otaCommission),
+    paymentFees: share(revenue.paymentFees),
+    netSales: share(revenue.netSales),
 
     cleaning: share(t.cleaning),
     laundry: share(t.laundry),
@@ -366,10 +432,11 @@ export function computeSettlement(
 
     poolRooms: unit.mode === 'urban-pool' ? URBAN_POOL_ROOMS : undefined,
     poolDivisor: unit.mode === 'urban-pool' ? URBAN_POOL_DIVISOR : undefined,
-    poolGrossProfit: unit.mode === 'urban-pool' ? t.grossProfit : undefined,
+    poolGrossProfit: unit.mode === 'urban-pool' ? poolGrossProfit : undefined,
 
     reconciles,
     reconcileNote,
     cleaningBreakdown,
+    ...(frozen ? { revenueClosedAt: closed!.closedAt } : {}),
   };
 }

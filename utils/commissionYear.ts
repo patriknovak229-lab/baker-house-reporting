@@ -20,32 +20,36 @@
  * settlement. They carry `commissionRate: 0` (see ANNUAL_UNITS), so commission
  * and payable come out as a structural 0 rather than being hidden.
  *
- * ── Reliable months, totals and averages ────────────────────────────────────
- * Not every month of every apartment can be trusted: the Deluxe K-block was
- * wired into the reporting app (or launched) part-way through 2026, and the
- * Urban pool is only settled for the months an owner statement was issued. Each
- * apartment therefore carries a `reliability` rule (see commissionConfig), and
- * **annual totals and averages count reliable months only** — otherwise a half
- * of a year of partial data would quietly drag the yearly figures down. Only
- * FINISHED calendar months qualify: the month in progress is always part-empty,
- * and counting it (or the rest of the year) would flatter the average.
- * Unreliable months still SHOW their value, greyed, so the operator can see
- * what is there and knows what still needs backfilling.
+ * Between the two sits a CLOSED month (revenue ledger, P3 of
+ * docs/durable-revenue-plan.md): its revenue comes from the totals frozen at
+ * close (`ClosedRevenueMonth`), never from the loaded bookings, and is marked
+ * `closed`. Costs stay live for every month — the close locks revenue only.
+ *
+ * ── Closed months, totals and averages ──────────────────────────────────────
+ * A month counts towards the year ("reliable", green ✓) exactly when it is
+ * closed in the revenue ledger — Patrik, 2 Dec 2026: "only when a month gets
+ * closed do the numbers appear in the annual overview as green". **Annual
+ * totals and averages count closed months only.** Open months still SHOW their
+ * live value, greyed, so the operator sees what is there before closing it.
+ * A month can only be closed once it has finished, so the month in progress
+ * never counts.
  *
  * ── Coverage ────────────────────────────────────────────────────────────────
- * Live figures only exist for the Beds24 sync window (±1 year). A month outside
- * it with no issued settlement yields a `null` cell — rendered "—", excluded
- * from totals — rather than a zero that would read as "we earned nothing".
+ * Live figures only exist for the Beds24 sync window (±1 year). An OPEN month
+ * outside it with no issued settlement yields a `null` cell — rendered "—",
+ * excluded from totals — rather than a zero that would read as "we earned
+ * nothing". A closed month is never null: its revenue is in Postgres.
  */
 import type { Reservation } from '@/types/reservation';
 import type { CommissionSettlement } from '@/types/commissionSettlement';
 import type { SubscriptionLine } from '@/utils/variableCostsShared';
 import type { SettlementMode } from '@/utils/commissionConfig';
+import type { ClosedRevenueMonth } from '@/types/revenueLedger';
 import { ANNUAL_UNITS, unitCommissionRate, type CommissionUnit } from '@/utils/commissionConfig';
 import { expandLinkedReservations } from '@/utils/expandReservations';
 import { computeGrossProfit } from '@/utils/grossProfit';
 import { hasRevenueInPeriod } from '@/utils/reservationRevenue';
-import { computeSettlement, monthRange, type VariableCostBundle } from '@/utils/commissionCalc';
+import { computeSettlement, frozenRevenueForRooms, monthRange, type VariableCostBundle } from '@/utils/commissionCalc';
 
 /** Row key for the catch-all row; not a real unit. */
 export const UNALLOCATED_KEY = '__unallocated';
@@ -74,9 +78,10 @@ export interface AnnualFigures {
 
 export interface AnnualCell extends AnnualFigures {
   month: string; // 'YYYY-MM'
-  /** 'issued' = frozen settlement snapshot; 'computed' = live recomputation. */
-  source: 'issued' | 'computed';
-  /** Trustworthy enough to count towards the year — drives the ✓ marker, and
+  /** 'issued' = issued settlement snapshot; 'closed' = revenue frozen in the
+   *  closed revenue ledger, costs live; 'computed' = live recomputation. */
+  source: 'issued' | 'closed' | 'computed';
+  /** The month is closed in the revenue ledger — drives the ✓ marker, and
    *  gates whether this month feeds the row's total and average. */
   reliable: boolean;
 }
@@ -95,7 +100,7 @@ export interface AnnualRow {
   isAggregate: boolean;
   /** 12 entries, Jan…Dec. `null` = no data available for that month. */
   cells: (AnnualCell | null)[];
-  /** Summed over RELIABLE months only. */
+  /** Summed over CLOSED (reliable) months only. */
   total: AnnualFigures;
   /** `total ÷ reliableCount` — one uniform rule for every row, so the average
    *  can always be checked against the ✓ months on screen. */
@@ -120,8 +125,10 @@ export interface AnnualOverview {
   activeMonths: number;
   /** Span of loaded booking + cost data, for the coverage note. */
   coverage: { from: string; to: string } | null;
-  /** Months of this year with no live data and no issued settlement. */
+  /** Months of this year with no live data, no issued settlement and no close. */
   uncoveredMonths: string[];
+  /** Months of this year closed in the revenue ledger. */
+  closedMonths: string[];
 }
 
 export function emptyFigures(): AnnualFigures {
@@ -296,14 +303,15 @@ export function dataCoverage(
 }
 
 /** Years worth offering in the picker: the current one, plus any year that has
- *  either an issued settlement or loaded reservation data. Newest first. */
+ *  an issued settlement, a closed month or loaded reservation data. Newest first. */
 export function availableYears(
   settlements: CommissionSettlement[],
   reservations: Reservation[],
   currentYear: number,
+  closedMonths: Pick<ClosedRevenueMonth, 'month'>[] = [],
 ): number[] {
   const years = new Set<number>([currentYear]);
-  for (const s of settlements) {
+  for (const s of [...settlements, ...closedMonths]) {
     const y = Number(s.month.slice(0, 4));
     if (Number.isFinite(y)) years.add(y);
   }
@@ -350,20 +358,21 @@ function makeRow(
 /**
  * Build the whole-year matrix.
  *
- * `settlements` are consulted first per unit+month; anything missing is
- * recomputed from `reservations` + `costs` through the shared settlement path.
+ * Per unit+month: an issued settlement first; then, for a closed month, the
+ * frozen ledger revenue (with live costs); anything else is recomputed from
+ * `reservations` + `costs` through the shared settlement path.
  */
 export function buildAnnualOverview(
   year: number,
   reservations: Reservation[],
   costs: VariableCostBundle,
   settlements: CommissionSettlement[],
-  /** Last month that counts as finished. Injectable so the result is
-   *  deterministic in tests; defaults to the real calendar. */
-  throughMonth: string = lastCompletedMonth(),
+  /** Closed revenue months (any year) — `GET /api/revenue-ledger/closed`. */
+  closedMonths: ClosedRevenueMonth[] = [],
 ): AnnualOverview {
   const months = monthsOfYear(year);
   const coverage = dataCoverage(reservations, costs);
+  const closedByMonth = new Map(closedMonths.map((c) => [c.month, c]));
 
   // Expanding once up front saves 84 passes over the booking list. It is
   // idempotent (expanded rows carry no linkedRooms), so computeSettlement
@@ -380,9 +389,9 @@ export function buildAnnualOverview(
     return start <= coverage.to && end >= coverage.from;
   };
 
-  const rows = ANNUAL_UNITS.map((unit) => buildUnitRow(unit, months, expanded, costs, byId, covered, throughMonth));
+  const rows = ANNUAL_UNITS.map((unit) => buildUnitRow(unit, months, expanded, costs, byId, covered, closedByMonth));
 
-  const unallocated = buildUnallocatedRow(months, expanded, covered, throughMonth);
+  const unallocated = buildUnallocatedRow(months, expanded, covered, closedByMonth);
 
   // The business row sums only the RELIABLE room cells for each month. That is
   // what keeps its Total column equal to the sum of the room Totals below it —
@@ -402,7 +411,13 @@ export function buildAnnualOverview(
       month,
       // The business row is only as authoritative as its weakest cell: if any
       // contributing room is still provisional, so is the total.
-      source: contributing.length && contributing.every((c) => c.source === 'issued') ? 'issued' : 'computed',
+      source: !contributing.length
+        ? 'computed'
+        : contributing.every((c) => c.source === 'issued')
+          ? 'issued'
+          : contributing.every((c) => c.source !== 'computed')
+            ? 'closed'
+            : 'computed',
       reliable: contributing.length > 0,
     };
   });
@@ -433,6 +448,7 @@ export function buildAnnualOverview(
     activeMonths: total.reliableCount,
     coverage,
     uncoveredMonths,
+    closedMonths: months.filter((m) => closedByMonth.has(m)),
   };
 }
 
@@ -443,15 +459,22 @@ function buildUnitRow(
   costs: VariableCostBundle,
   byId: Map<string, CommissionSettlement>,
   covered: (month: string) => boolean,
-  throughMonth: string,
+  closedByMonth: Map<string, ClosedRevenueMonth>,
 ): AnnualRow {
-  const reliable = (month: string) => isReliableMonth(unit, month, byId, throughMonth);
   const cells = months.map((month): AnnualCell | null => {
+    const closed = closedByMonth.get(month);
+    const reliable = !!closed;
+    // What the owner was sent stays what the owner was sent (D7).
     const issued = byId.get(`${unit.id}|${month}`);
-    if (issued) return { ...figuresFromSettlement(issued), month, source: 'issued', reliable: reliable(month) };
+    if (issued) return { ...figuresFromSettlement(issued), month, source: 'issued', reliable };
+    // Closed: frozen revenue, live costs — present whatever the booking window.
+    if (closed) {
+      const frozen = computeSettlement(unit, month, expanded, costs, closed);
+      return { ...figuresFromSettlement(frozen), month, source: 'closed', reliable };
+    }
     if (!covered(month)) return null;
     const computed = computeSettlement(unit, month, expanded, costs);
-    return { ...figuresFromSettlement(computed), month, source: 'computed', reliable: reliable(month) };
+    return { ...figuresFromSettlement(computed), month, source: 'computed', reliable };
   });
 
   return makeRow(
@@ -470,7 +493,9 @@ function buildUnitRow(
 }
 
 /**
- * Can this apartment's figures for this month be trusted?
+ * Can this apartment's figures for this month be trusted? (Analytics →
+ * Apartment performance. The annual overview no longer uses it: there a month
+ * counts exactly when it is closed in the revenue ledger.)
  *
  * `issued` rules ask whether a settlement exists — for K.103, which is BHA-owned
  * and so never settles, `follows` redirects the question to its Urban pool
@@ -506,14 +531,29 @@ function buildUnallocatedRow(
   months: string[],
   expanded: Reservation[],
   covered: (month: string) => boolean,
-  throughMonth: string,
+  closedByMonth: Map<string, ClosedRevenueMonth>,
 ): AnnualRow | null {
   const knownRooms = new Set(ANNUAL_UNITS.map((u) => u.room));
   const orphans = expanded.filter((r) => !r.isBlackout && !knownRooms.has(r.room));
-  if (orphans.length === 0) return null;
 
   const cells = months.map((month): AnnualCell | null => {
-    if (!covered(month)) return null;
+    const closed = closedByMonth.get(month);
+    if (closed) {
+      // A closed month's revenue on anything that is not a physical room.
+      // Closing requires every booking to have an apartment, so this is
+      // normally empty — but if it isn't, it must not vanish.
+      const stray = Object.keys(closed.totals).filter((apartment) => !knownRooms.has(apartment));
+      const f = frozenRevenueForRooms(closed, stray);
+      return {
+        ...emptyFigures(),
+        ...f,
+        grossProfit: f.netSales,
+        month,
+        source: 'closed',
+        reliable: true,
+      };
+    }
+    if (orphans.length === 0 || !covered(month)) return null;
     const range = monthRange(month);
     const scoped = orphans.filter((r) => hasRevenueInPeriod(r, range));
     const t = computeGrossProfit(scoped, range, {}, [], [], [], []);
@@ -526,9 +566,8 @@ function buildUnallocatedRow(
       grossProfit: t.grossProfit,
       month,
       source: 'computed',
-      // No launch date and no settlement to wait for — this is live revenue on
-      // bookings that exist. It still has to be a finished month, though.
-      reliable: month <= throughMonth,
+      // Live revenue in an open month: shown, greyed, not counted.
+      reliable: false,
     };
   });
 

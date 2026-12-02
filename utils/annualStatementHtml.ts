@@ -71,7 +71,7 @@ export function buildAnnualOverviewHTML(overview: AnnualOverview): string {
         .map((m) => MONTH_ABBR[Number(m.slice(5, 7)) - 1])
         .join(', ')} — outside the loaded booking window${
         overview.coverage ? ` (${overview.coverage.from} – ${overview.coverage.to})` : ''
-      } and no settlement was issued. Shown as “—”, excluded from totals.</div>`
+      }, not closed and no settlement was issued. Shown as “—”, excluded from totals.</div>`
     : '';
 
   const head = `<tr>
@@ -140,7 +140,7 @@ export function buildAnnualOverviewHTML(overview: AnnualOverview): string {
     <div class="meta">
       <b>Period</b> January – December ${overview.year} &nbsp;·&nbsp;
       <b>Manager</b> Truthseeker s.r.o. (BHA) &nbsp;·&nbsp;
-      <b>Averages</b> over ${overview.activeMonths} reliable month${overview.activeMonths === 1 ? '' : 's'} &nbsp;·&nbsp;
+      <b>Averages</b> over ${overview.activeMonths} closed month${overview.activeMonths === 1 ? '' : 's'} &nbsp;·&nbsp;
       <b>Generated</b> ${new Date().toLocaleDateString('en-GB')}
     </div>
     ${coverageNote}
@@ -150,18 +150,18 @@ export function buildAnnualOverviewHTML(overview: AnnualOverview): string {
     </table>
     <div class="legend">
       <b>Method.</b> Gross Profit = Net Sales − operational costs, where Net Sales = Gross Booking Value
-      − OTA commission − payment fees. Revenue is Beds24 data; operational costs (cleaning, laundry,
+      − OTA commission − payment fees. Revenue is Beds24 data, frozen in the revenue ledger once a month is
+      closed; operational costs (cleaning, laundry,
       consumables, subscriptions, wear &amp; tear, misc) come from the Baker House cleaning app on a
       checkout-date basis, with each recurring subscription itemised on its own line. Urban figures are
       pooled across K.102 / K.103 / K.106 and divided equally by 3, so a figure does not depend on which
       physical unit a reservation was allocated to. The apartment banner row carries that apartment's
       gross profit. Management commission is not shown here — see the monthly owner settlement statement.
-      <br/><b>✓ Total and Avg / mo count reliable months only.</b> A month is reliable when its owner
-      settlement was issued (Urban pool, O.308) or when it falls after the apartment was wired into the
-      reporting app — K.202 / K.203 from March 2026, K.201 from April 2026 — and only once that month has
-      finished, so the month in progress never counts. Greyed months are shown for information but excluded
-      from the year until they are backfilled. The <b>n/12 ✓</b> badge on each
-      apartment says how many months its Total and Average are built from.
+      <br/><b>✓ Total and Avg / mo count closed months only.</b> A month counts once it has been closed:
+      its revenue is then frozen and can change only through an approved correction booked into a later,
+      open month. Where an owner settlement was issued, the issued figures are shown. Greyed months are
+      still open — shown for information, excluded from the year until they are closed. The <b>n/12 ✓</b>
+      badge on each apartment says how many months its Total and Average are built from.
       <br/>reporting.bakerhouseapartments.cz
     </div>
   </body></html>`;

@@ -11,7 +11,8 @@
 - `scripts/verify/revenue-ledger-writes.ts` exercises the silent-update, change and accept writes in a rolled-back transaction. It passes, and a planted wrong expectation is caught.
 - The sync refuses to run unless overlays and Stripe payments are read from Postgres. That protects production from a local dev server.
 
-**Next:** close Dec 2025 – Oct 2026 (Patrik's tick that refunds are recorded), then November by the 10th. P3 (readers) follows.
+**P3, Commission part (2026-12-02):** a closed month's Commission cards and annual-overview cells take their revenue from `revenue_months.totals` (`GET /api/revenue-ledger/closed`; `computeSettlement(…, closed)`), costs stay live (D13). So a closed month shows even outside the loaded booking window. In the annual overview a month is green ✓ and counted in Total / Avg **exactly when it is closed** (Patrik, 2 Dec: "only when a month gets closed do the numbers appear in the annual overview as green"); open months are greyed live figures, and issued statements still show as issued. Issue also refuses a statement whose revenue differs from the closed month's figures (`revenue-not-frozen`). Still to do in P3: Performance, Analytics → Apartment performance (still on the old `isReliableMonth` rule), the occupancy snapshot.
+**Next:** close Dec 2025 – Oct 2026 (Patrik's tick that refunds are recorded; Dec 2025 + Jan 2026 closed 1 Dec), then November by the 10th.
 **Principle (Patrik, 2026-12-01):** "we do not want any revenue or cost to be recalculated automatically and should be kept in a durable way = in postgres".
 **Cost side:** done (frozen cost per row, dated price changes, cleaning-event ledger — reporting `61b6116`, cleaning `0a45db6`). This plan applies the same idea to revenue.
 

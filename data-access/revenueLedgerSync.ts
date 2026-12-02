@@ -33,9 +33,9 @@ import {
   type LedgerState,
 } from '@/utils/revenueLedgerSync';
 import { ANNUAL_UNITS } from '@/utils/commissionConfig';
-import type { ApartmentTotals, LedgerSyncResult, RevenueChangeView, RevenueMonthOverview } from '@/types/revenueLedger';
+import type { ApartmentTotals, ClosedRevenueMonth, LedgerSyncResult, RevenueChangeView, RevenueMonthOverview } from '@/types/revenueLedger';
 
-export type { ApartmentTotals, LedgerSyncResult, RevenueChangeView, RevenueMonthOverview };
+export type { ApartmentTotals, ClosedRevenueMonth, LedgerSyncResult, RevenueChangeView, RevenueMonthOverview };
 import { pragueToday } from '@/utils/periodUtils';
 
 const SYNC_SETTING = 'revenue-ledger-sync';
@@ -64,6 +64,44 @@ function requireProductionReads() {
 export async function readClosedMonths(): Promise<Set<string>> {
   const rows = await db.select({ month: revenueMonths.month }).from(revenueMonths).where(eq(revenueMonths.status, 'closed'));
   return new Set(rows.map((r) => r.month));
+}
+
+/** jsonb numbers arrive as numbers; coerce anyway so a string can't slip into a sum. */
+function closedTotals(raw: unknown): Record<string, ApartmentTotals> {
+  const out: Record<string, ApartmentTotals> = {};
+  for (const [apartment, t] of Object.entries((raw ?? {}) as Record<string, Partial<ApartmentTotals>>)) {
+    out[apartment] = {
+      gbv: num(t.gbv),
+      otaCommission: num(t.otaCommission),
+      paymentFee: num(t.paymentFee),
+      netSales: num(t.netSales),
+      stayNights: num(t.stayNights),
+      adjustments: num(t.adjustments),
+    };
+  }
+  return out;
+}
+
+/**
+ * Every closed month with its frozen totals, oldest first — what the Commission
+ * readers show for a closed month (P3). Straight from revenue_months: the row
+ * the close wrote and the guard trigger keeps unchangeable, never recomputed.
+ */
+export async function readClosedRevenueMonths(month?: string): Promise<ClosedRevenueMonth[]> {
+  const where = month
+    ? and(eq(revenueMonths.status, 'closed'), eq(revenueMonths.month, month))
+    : eq(revenueMonths.status, 'closed');
+  const rows = await db
+    .select({ month: revenueMonths.month, closedAt: revenueMonths.closedAt, closedBy: revenueMonths.closedBy, totals: revenueMonths.totals })
+    .from(revenueMonths)
+    .where(where)
+    .orderBy(revenueMonths.month);
+  return rows.map((r) => ({
+    month: r.month,
+    closedAt: r.closedAt ? r.closedAt.toISOString() : '',
+    closedBy: r.closedBy,
+    totals: closedTotals(r.totals),
+  }));
 }
 
 /** Everything the planners need, for every booking (or just one). */
@@ -504,10 +542,3 @@ export async function closeRevenueMonth(input: {
   `);
   return revenueMonthOverview(month);
 }
-
-/** For the Issue gate on /api/commission. */
-export async function isRevenueMonthClosed(month: string): Promise<boolean> {
-  const [row] = await db.select({ status: revenueMonths.status }).from(revenueMonths).where(eq(revenueMonths.month, month)).limit(1);
-  return row?.status === 'closed';
-}
-

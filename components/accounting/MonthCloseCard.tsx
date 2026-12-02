@@ -1,5 +1,5 @@
 'use client';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { RevenueMonthOverview } from '@/types/revenueLedger';
 import type { ComputedSettlement } from '@/utils/commissionCalc';
 import { formatCurrency } from '@/utils/formatters';
@@ -58,15 +58,26 @@ export default function MonthCloseCard({
   const [showTotals, setShowTotals] = useState(false);
   const [showChanges, setShowChanges] = useState(false);
 
+  // The month on screen now. Stepping through months quickly leaves earlier
+  // requests in flight; one that lands late must not paint its month's
+  // checklist and status under this month's header (seen 2 Dec 2026: Feb's
+  // "Open, 71 598 Kč" shown for the closed January).
+  const shownMonth = useRef(month);
+  useEffect(() => {
+    shownMonth.current = month;
+  }, [month]);
+
   const load = useCallback(async () => {
     setError(null);
     try {
       const res = await fetch(`/api/revenue-ledger?month=${month}`);
       if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error ?? `HTTP ${res.status}`);
       const body = (await res.json()) as RevenueMonthOverview;
+      if (shownMonth.current !== month) return;
       setData(body);
       onStatus(body.status);
     } catch (err) {
+      if (shownMonth.current !== month) return;
       setError(err instanceof Error ? err.message : 'Failed to load the revenue ledger');
       onStatus(null);
     }

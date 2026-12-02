@@ -3,6 +3,7 @@ import { useState, useEffect, useCallback, useMemo } from 'react';
 import type { Reservation } from '@/types/reservation';
 import type { BankTransaction } from '@/types/bankTransaction';
 import type { CommissionSettlement } from '@/types/commissionSettlement';
+import type { ClosedRevenueMonth } from '@/types/revenueLedger';
 import type {
   VariableCostsResponse,
   VariableCostsLookup,
@@ -68,18 +69,44 @@ export default function CommissionPage() {
   const [emailModal, setEmailModal] = useState<CommissionSettlement | null>(null);
   // Revenue-ledger status of the selected month: Issue needs it closed (D2).
   const [ledgerStatus, setLedgerStatus] = useState<'open' | 'closed' | null>(null);
+  // Closed months' frozen revenue: what a closed month's cards and annual
+  // cells show, whether or not its bookings are in the loaded window (P3).
+  const [closedMonths, setClosedMonths] = useState<ClosedRevenueMonth[]>([]);
+
+  const loadClosedMonths = useCallback(async () => {
+    const res = await fetch('/api/revenue-ledger/closed');
+    if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error ?? `Closed months HTTP ${res.status}`);
+    setClosedMonths(((await res.json()) as { months: ClosedRevenueMonth[] }).months);
+  }, []);
+
+  // The close card reports the month's status on every load, including right
+  // after a close — refresh the frozen figures then, so the cards switch over
+  // without a page reload.
+  const handleLedgerStatus = useCallback(
+    (status: 'open' | 'closed' | null) => {
+      setLedgerStatus(status);
+      if (status === 'closed') loadClosedMonths().catch((err) => setError(err instanceof Error ? err.message : String(err)));
+    },
+    [loadClosedMonths],
+  );
 
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const [bRes, cRes, sRes, tRes, eRes] = await Promise.all([
+      const [bRes, cRes, sRes, tRes, eRes, closedErr] = await Promise.all([
         fetch('/api/bookings'),
         fetch('/api/variable-costs'),
         fetch('/api/commission'),
         fetch('/api/bank-transactions'),
         fetch('/api/commission/email'),
+        loadClosedMonths().then(() => null, (err: unknown) => err),
       ]);
+      // A closed month must never SILENTLY fall back to live figures: keep the
+      // page, but say so (Issue stays safe — the server checks the figures).
+      if (closedErr) {
+        setError(`Closed months did not load (${closedErr instanceof Error ? closedErr.message : String(closedErr)}) — closed months are showing live figures`);
+      }
       if (!bRes.ok) {
         const j = await bRes.json().catch(() => ({}));
         throw new Error(j.error ?? `Bookings HTTP ${bRes.status}`);
@@ -114,17 +141,18 @@ export default function CommissionPage() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [loadClosedMonths]);
 
   useEffect(() => { load(); }, [load]);
 
   // Compute the month for every apartment. BHA-owned ones get a card too (0%
   // commission, nothing payable out) but never an owner statement — the API
   // refuses to issue one for a unit outside COMMISSION_UNITS.
+  const closedMonth = useMemo(() => closedMonths.find((c) => c.month === month) ?? null, [closedMonths, month]);
   const computed = useMemo(() => {
     if (!costs) return [];
-    return ANNUAL_UNITS.map((u) => computeSettlement(u, month, reservations, costs));
-  }, [costs, reservations, month]);
+    return ANNUAL_UNITS.map((u) => computeSettlement(u, month, reservations, costs, closedMonth));
+  }, [costs, reservations, month, closedMonth]);
 
   // The units that settle with an external owner: the month-close checklist
   // stays scoped to these, as before the BHA-owned cards were added.
@@ -162,7 +190,7 @@ export default function CommissionPage() {
         // Two distinct blocks land here — confirm with the right question for each,
         // and carry the previous acknowledgements forward so a settlement that hits
         // both doesn't loop.
-        if (j.code === 'month-open') {
+        if (j.code === 'month-open' || j.code === 'revenue-not-frozen') {
           alert(j.error);
           return;
         }
@@ -294,7 +322,7 @@ export default function CommissionPage() {
       )}
 
       {/* Revenue ledger: close the month (freezes revenue; Issue needs it) */}
-      <MonthCloseCard month={month} computed={settling} onStatus={setLedgerStatus} />
+      <MonthCloseCard month={month} computed={settling} onStatus={handleLedgerStatus} />
 
       {/* Summary tiles */}
       <div className="grid grid-cols-3 gap-4">
@@ -333,6 +361,15 @@ export default function CommissionPage() {
                   {c.mode === 'urban-pool' ? `Pool ÷${c.poolDivisor}` : 'Standalone'}
                 </span>
               </div>
+
+              {c.revenueClosedAt && !persisted && (
+                <p
+                  className="text-[11px] text-slate-500"
+                  title="Revenue (GBV, OTA commission, fees, net sales) is the frozen ledger figure from the month close; costs are the cleaning app's current figures."
+                >
+                  🔒 Revenue frozen · closed {new Date(c.revenueClosedAt).toLocaleDateString('en-GB')}
+                </p>
+              )}
 
               {/* Cleanings billed this month — click for the breakdown + log */}
               <button
@@ -453,7 +490,7 @@ export default function CommissionPage() {
       </div>
 
       {/* Whole-year view — every apartment, month by month */}
-      <AnnualCommissionTable reservations={reservations} costs={costs} settlements={settlements} />
+      <AnnualCommissionTable reservations={reservations} costs={costs} settlements={settlements} closedMonths={closedMonths} />
 
       {/* History */}
       <div className="bg-white rounded-xl border border-gray-200 shadow-sm">
