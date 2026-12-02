@@ -1,261 +1,178 @@
 import { NextResponse } from 'next/server';
-import { google } from 'googleapis';
+import type { gmail_v1 } from 'googleapis';
 import { requireAccess } from '@/utils/authGuard';
 import { readAllSupplierInvoices } from '@/utils/supplierInvoicesStore';
-import { readGmailInvoiceToken } from '@/utils/gmailInvoiceTokenStore';
-import { NOT_OTA_SENDERS_QUERY, OTA_SENDERS_QUERY } from '@/utils/otaSupplier';
+import { readGmailScanLog, recordGmailScanOutcomes } from '@/data-access/gmailScanLog';
+import {
+  createInvoiceGmailClient,
+  extractBodyText,
+  linkedPdfFileName,
+  messageHeaders,
+  pdfAttachmentParts,
+  resolveLinkedPdf,
+  type MessagePart,
+} from '@/utils/gmailInvoice';
+import {
+  GMAIL_SENDER_RULES,
+  excludeRuleSendersQuery,
+  gmailAfterQuery,
+  groupLog,
+  isIsoDate,
+  isMessageSettled,
+  openAttachments,
+  senderQuery,
+  summaryOutcome,
+} from '@/utils/gmailScanPlan';
+import {
+  GMAIL_SCAN_DEFAULT_SINCE,
+  GMAIL_WHOLE_MESSAGE,
+  type GmailOutcomeEntry,
+  type GmailRuleSkipped,
+  type GmailScanItem,
+  type GmailScanResponse,
+  type GmailScanSkipped,
+} from '@/types/gmailScan';
 
-interface GmailAttachment {
-  messageId: string;
-  subject: string;
-  from: string;
-  date: string;
-  attachmentId: string;
-  attachmentName: string;
-  attachmentSize: number;
-  /** base64url-encoded bytes of the attachment */
-  data: string;
-  /** 'email' for real attachments, 'portal' for PDFs fetched from a body link */
-  sourceType: 'email' | 'portal';
-}
+// Up to 150 emails opened, each possibly with link fetches
+export const maxDuration = 300;
 
-type MessagePart = {
-  mimeType?: string | null;
-  body?: { data?: string | null; attachmentId?: string | null; size?: number | null } | null;
-  filename?: string | null;
-  parts?: MessagePart[] | null;
-};
-
-/** Recursively decode email body text (HTML preferred over plain text) */
-function extractBodyText(part: MessagePart): string {
-  if (part.body?.data) {
-    try {
-      const b64 = part.body.data.replace(/-/g, '+').replace(/_/g, '/');
-      return Buffer.from(b64, 'base64').toString('utf-8');
-    } catch { return ''; }
-  }
-  const sub = part.parts ?? [];
-  const html = sub.find((p) => p.mimeType === 'text/html');
-  if (html) return extractBodyText(html);
-  const plain = sub.find((p) => p.mimeType === 'text/plain');
-  if (plain) return extractBodyText(plain);
-  for (const p of sub) {
-    const text = extractBodyText(p);
-    if (text) return text;
-  }
-  return '';
-}
-
-/**
- * Extract candidate PDF URLs from HTML/text body.
- * Matches URLs ending in .pdf (optionally with query string) or containing
- * well-known query parameters that trigger PDF downloads.
- */
-function extractPdfUrls(body: string): string[] {
-  const PATTERN =
-    /https?:\/\/[^\s"'<>)\\]+(?:\.pdf(?:[?#][^\s"'<>)\\]*)?|[?&][^=\s"'<>)\\]*=(?:pdf|download)[^\s"'<>)\\]*)/gi;
-  return [...new Set(body.match(PATTERN) ?? [])];
-}
-
-/** Why an email produced no invoice PDF — shown to the user after the scan */
-type SkipReason = 'no_pdf' | 'login' | 'expired' | 'unreachable' | 'not_pdf';
-
-/** Most informative first, when an email's links fail for different reasons */
-const REASON_PRIORITY: SkipReason[] = ['login', 'expired', 'unreachable', 'not_pdf', 'no_pdf'];
-
-/** Emails processed per scan (each costs Gmail API calls + link fetches); the rest wait for the next scan */
+/** Emails opened per scan; the rest wait for the next scan */
 const MAX_NEW_MESSAGES = 150;
+/** Emails opened in parallel (Gmail allows far more; link fetches are the slow part) */
+const CONCURRENCY = 5;
 
-/**
- * HTTP-GET a URL and return its bytes if the response is a valid PDF, otherwise
- * why not: a login page (auth-gated portal such as the Alza account), an expired
- * link (404/410), an unreachable host / timeout, or some other non-PDF response.
- */
-async function tryFetchPdf(url: string): Promise<{ pdf: Buffer } | { reason: SkipReason }> {
-  try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 10_000);
-    const res = await fetch(url, {
-      redirect: 'follow',
-      signal: controller.signal,
-      headers: { 'User-Agent': 'Mozilla/5.0 (compatible; InvoiceBot/1.0)' },
-    });
-    clearTimeout(timer);
-    if (res.status === 401 || res.status === 403) return { reason: 'login' };
-    if (res.status === 404 || res.status === 410) return { reason: 'expired' };
-    if (!res.ok) return { reason: 'unreachable' };
-    const buf = Buffer.from(await res.arrayBuffer());
-    // Verify PDF magic bytes — rejects HTML login pages that return 200
-    if (buf.slice(0, 4).toString('ascii') !== '%PDF') {
-      return { reason: (res.headers.get('content-type') ?? '').includes('text/html') ? 'login' : 'not_pdf' };
-    }
-    return { pdf: buf };
-  } catch {
-    return { reason: 'unreachable' };
-  }
+async function listMessageIds(gmail: gmail_v1.Gmail, q: string): Promise<string[]> {
+  const ids: string[] = [];
+  let pageToken: string | undefined;
+  do {
+    const res = await gmail.users.messages.list({ userId: 'me', q, maxResults: 500, pageToken });
+    for (const m of res.data.messages ?? []) if (m.id) ids.push(m.id);
+    pageToken = res.data.nextPageToken ?? undefined;
+  } while (pageToken);
+  return ids;
 }
 
-export async function POST() {
+/** Map with at most `limit` calls in flight, results in input order */
+async function mapLimited<T, R>(items: T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
+  const out = new Array<R>(items.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) {
+      const i = next++;
+      out[i] = await fn(items[i]);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+  return out;
+}
+
+/**
+ * POST { since?: 'YYYY-MM-DD' } — list the invoice PDFs waiting in the Gmail
+ * label. Only emails received on/after `since` (default GMAIL_SCAN_DEFAULT_SINCE)
+ * and only items without an outcome in gmail_scan_log are offered, so each email
+ * is handled once. Returns metadata only; the queue downloads each PDF from
+ * /gmail-scan/pdf when it gets to it.
+ */
+export async function POST(request: Request) {
   const guard = await requireAccess('accounting', 'change');
   if ('error' in guard) return guard.error;
 
   const label = process.env.GMAIL_INVOICE_LABEL;
   if (!label) return NextResponse.json({ error: 'GMAIL_INVOICE_LABEL not configured' }, { status: 503 });
 
-  // Load the stored OAuth token for the invoice Gmail account
-  const stored = await readGmailInvoiceToken();
-  if (!stored?.refreshToken) {
-    return NextResponse.json(
-      { error: 'Invoice Gmail account not connected. Please connect it in the Accounting settings.' },
-      { status: 401 }
-    );
-  }
+  const body = await request.json().catch(() => ({})) as { since?: unknown };
+  const since = isIsoDate(body.since) ? body.since : GMAIL_SCAN_DEFAULT_SINCE;
 
-  const clientId = process.env.AUTH_GOOGLE_ID;
-  const clientSecret = process.env.AUTH_GOOGLE_SECRET;
-  if (!clientId || !clientSecret) {
-    return NextResponse.json({ error: 'Google OAuth credentials not configured' }, { status: 503 });
-  }
+  const client = await createInvoiceGmailClient();
+  if ('error' in client) return NextResponse.json({ error: client.error }, { status: client.status });
+  const { gmail, account } = client;
 
-  const oauth2 = new google.auth.OAuth2(clientId, clientSecret);
-  oauth2.setCredentials({ refresh_token: stored.refreshToken });
-
-  try {
-    await oauth2.getAccessToken();
-  } catch {
-    return NextResponse.json(
-      { error: 'Failed to refresh Gmail token. The connection may have expired — please reconnect.' },
-      { status: 401 }
-    );
-  }
-
-  const gmail = google.gmail({ version: 'v1', auth: oauth2 });
-
-  // Load already-imported Gmail message IDs to avoid duplicates
-  const existing = await readAllSupplierInvoices();
-  const importedIds = new Set(existing.map((inv) => inv.gmailMessageId).filter(Boolean));
-
-  // Fetch ALL emails in the configured label (not just the newest page, and not just
-  // those with PDF attachments — portal-notification emails have no attachment but
-  // contain a download link in the body). Only ids are listed here; cheap.
-  // Booking.com / Airbnb senders are excluded: their commission is booked from the
-  // settlement report, so importing their invoices would count it twice.
-  const listIds = async (q: string) => {
-    const ids: { id?: string | null }[] = [];
-    let pageToken: string | undefined;
-    do {
-      const listRes = await gmail.users.messages.list({ userId: 'me', q, maxResults: 500, pageToken });
-      ids.push(...(listRes.data.messages ?? []));
-      pageToken = listRes.data.nextPageToken ?? undefined;
-    } while (pageToken);
-    return ids;
-  };
-  const [messages, otaMessages] = await Promise.all([
-    listIds(`label:${label} ${NOT_OTA_SENDERS_QUERY}`),
-    listIds(`label:${label} ${OTA_SENDERS_QUERY}`),
+  // Only ids are listed here — cheap, even for a long label history
+  const base = `label:${label} ${gmailAfterQuery(since)}`;
+  const [mainIds, ...ruleIds] = await Promise.all([
+    listMessageIds(gmail, `${base} ${excludeRuleSendersQuery()}`),
+    ...GMAIL_SENDER_RULES.map((r) => listMessageIds(gmail, `${base} ${senderQuery(r.domains)}`)),
   ]);
-  const otaSkipped = otaMessages.filter((m) => m.id && !importedIds.has(m.id)).length;
 
-  const unimported = messages.filter((m) => m.id && !importedIds.has(m.id));
-  const newMessages = unimported.slice(0, MAX_NEW_MESSAGES);
-  const notScanned = unimported.length - newMessages.length;
+  const allIds = [...new Set([...mainIds, ...ruleIds.flat()])];
+  const [logRows, invoices] = await Promise.all([readGmailScanLog(allIds), readAllSupplierInvoices()]);
+  const logged = groupLog(logRows);
+  // Invoices saved before the log existed carry their Gmail message id
+  const legacyImported = new Set(invoices.map((inv) => inv.gmailMessageId).filter((id): id is string => !!id));
 
-  if (newMessages.length === 0) {
-    return NextResponse.json({ attachments: [], skipped: [], notScanned: 0, otaSkipped, account: stored.email });
-  }
+  // Sender rules (Booking.com / Airbnb, Alza): settled on sight, reported as a count
+  const ruleEntries: GmailOutcomeEntry[] = [];
+  const ruleSkipped: GmailRuleSkipped[] = [];
+  const claimed = new Set<string>();
+  GMAIL_SENDER_RULES.forEach((rule, i) => {
+    const fresh = ruleIds[i].filter((id) => !claimed.has(id) && !isMessageSettled(id, logged, legacyImported));
+    fresh.forEach((id) => claimed.add(id));
+    ruleEntries.push(...fresh.map((id) => ({
+      messageId: id, itemKey: GMAIL_WHOLE_MESSAGE, outcome: rule.outcome, note: rule.label,
+    })));
+    if (fresh.length > 0) ruleSkipped.push({ ruleId: rule.id, label: rule.label, note: rule.note, count: fresh.length });
+  });
 
-  const attachments: GmailAttachment[] = [];
-  const skipped: Array<{ messageId: string; subject: string; from: string; date: string; reason: SkipReason }> = [];
+  const open = mainIds.filter((id) => !isMessageSettled(id, logged, legacyImported));
+  const batch = open.slice(0, MAX_NEW_MESSAGES);
+  const notScanned = open.length - batch.length;
 
-  for (const msg of newMessages) {
-    if (!msg.id) continue;
+  const summaries: GmailOutcomeEntry[] = [];
+  const results = await mapLimited(batch, CONCURRENCY, async (id) => {
+    let message: gmail_v1.Schema$Message;
+    try {
+      message = (await gmail.users.messages.get({ userId: 'me', id, format: 'full' })).data;
+    } catch {
+      // One unreadable email must not fail the whole scan — it is offered again next time
+      return { skipped: { messageId: id, subject: '(email could not be opened)', from: '', date: '', reason: 'unreachable' } satisfies GmailScanSkipped };
+    }
+    const payload = (message.payload ?? {}) as MessagePart;
+    const { subject, from, date } = messageHeaders(payload);
 
-    const msgRes = await gmail.users.messages.get({
-      userId: 'me',
-      id: msg.id,
-      format: 'full',
-    });
-
-    const headers = msgRes.data.payload?.headers ?? [];
-    const subject = headers.find((h) => h.name === 'Subject')?.value ?? '(no subject)';
-    const from = headers.find((h) => h.name === 'From')?.value ?? '';
-    const dateHeader = headers.find((h) => h.name === 'Date')?.value ?? '';
-
-    // ── Layer 1: look for PDF attachments (original behaviour) ──────────────
-    let foundAttachment = false;
-    const parts = (msgRes.data.payload?.parts ?? []) as MessagePart[];
-
-    for (const part of parts) {
-      if (
-        part.filename &&
-        part.filename.toLowerCase().endsWith('.pdf') &&
-        part.body?.attachmentId
-      ) {
-        const attRes = await gmail.users.messages.attachments.get({
-          userId: 'me',
-          messageId: msg.id,
-          id: part.body.attachmentId,
-        });
-
-        attachments.push({
-          messageId: msg.id,
-          subject,
-          from,
-          date: dateHeader,
-          attachmentId: part.body.attachmentId,
-          attachmentName: part.filename,
-          attachmentSize: part.body.size ?? 0,
-          data: attRes.data.data ?? '',
-          sourceType: 'email',
-        });
-        foundAttachment = true;
+    // Layer 1: PDF attachments — one item per attachment still without an outcome
+    const attachments = pdfAttachmentParts(payload);
+    if (attachments.length > 0) {
+      const pending = openAttachments(id, attachments, logged);
+      if (pending.length === 0) {
+        // Every attachment was handled: settle the email so the scan stops opening it
+        const outcome = summaryOutcome(id, logged);
+        if (outcome) summaries.push({ messageId: id, itemKey: GMAIL_WHOLE_MESSAGE, outcome, subject, from });
       }
+      return {
+        items: pending.map((a): GmailScanItem => ({
+          messageId: id, itemKey: a.fileName, subject, from, date,
+          fileName: a.fileName, size: a.size, sourceType: 'email',
+        })),
+      };
     }
 
-    if (foundAttachment) continue;
-
-    // ── Layer 2: no attachment — scan body for PDF download links ────────────
-    const bodyText = extractBodyText((msgRes.data.payload ?? {}) as MessagePart);
-    const urls = extractPdfUrls(bodyText);
-
-    const reasons: SkipReason[] = [];
-    let gotPdf = false;
-    for (const url of urls.slice(0, 5)) {
-      const result = await tryFetchPdf(url);
-      if ('reason' in result) { reasons.push(result.reason); continue; }
-      const pdfBuf = result.pdf;
-      gotPdf = true;
-
-      // Derive a filename from the URL path component
-      const rawName = url.split('/').pop()?.split('?')[0]?.split('#')[0] ?? '';
-      const fileName = /\.pdf$/i.test(rawName) ? rawName : `invoice-${msg.id}.pdf`;
-
-      // Encode as base64url to match the format that base64UrlToFile() on the client expects
-      const data = pdfBuf
-        .toString('base64')
-        .replace(/\+/g, '-')
-        .replace(/\//g, '_')
-        .replace(/=+$/, '');
-
-      attachments.push({
-        messageId: msg.id,
-        subject,
-        from,
-        date: dateHeader,
-        attachmentId: '',
-        attachmentName: fileName,
-        attachmentSize: pdfBuf.length,
-        data,
-        sourceType: 'portal',
-      });
-      break; // one PDF per email
+    // Layer 2: no attachment — the PDF behind a link in the body (Fakturoid, Stripe, portals)
+    const linked = await resolveLinkedPdf(extractBodyText(payload));
+    if ('pdf' in linked) {
+      return {
+        items: [{
+          messageId: id, itemKey: GMAIL_WHOLE_MESSAGE, subject, from, date,
+          fileName: linkedPdfFileName(linked.fileName, id), size: linked.pdf.length, sourceType: 'portal',
+        } satisfies GmailScanItem],
+      };
     }
-    // No attachment and no link yielded a PDF — report it instead of dropping it silently
-    if (!gotPdf) {
-      const reason = REASON_PRIORITY.find((r) => reasons.includes(r)) ?? 'no_pdf';
-      skipped.push({ messageId: msg.id, subject, from, date: dateHeader, reason });
-    }
+    return { skipped: { messageId: id, subject, from, date, reason: linked.reason } satisfies GmailScanSkipped };
+  });
+
+  // Best-effort: if this write fails the same emails are just settled on the next scan
+  try {
+    await recordGmailScanOutcomes([...ruleEntries, ...summaries]);
+  } catch (err) {
+    console.error('[gmail-scan] failed to record rule/summary outcomes:', err);
   }
 
-  return NextResponse.json({ attachments, skipped, notScanned, otaSkipped, account: stored.email });
+  const response: GmailScanResponse = {
+    items: results.flatMap((r) => r.items ?? []),
+    skipped: results.flatMap((r) => (r.skipped ? [r.skipped] : [])),
+    ruleSkipped,
+    notScanned,
+    since,
+    account,
+  };
+  return NextResponse.json(response);
 }

@@ -225,6 +225,13 @@
       "when": 1796156142048,
       "tag": "0031_revenue_changes_one_pending",
       "breakpoints": true
+    },
+    {
+      "idx": 32,
+      "version": "7",
+      "when": 1796234877315,
+      "tag": "0032_gmail_scan_log",
+      "breakpoints": true
     }
   ]
 }

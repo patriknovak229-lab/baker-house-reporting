@@ -30,3 +30,4 @@ export * from './webPayments';
 export * from './scheduledPaymentLinks';
 export * from './appUsers';
 export * from './revenueLedger';
+export * from './gmailScanLog';

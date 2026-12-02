@@ -30,6 +30,8 @@ interface Props {
   onSave: (inv: SupplierInvoice, force?: boolean) => void;
   onSaveAndWhitelist?: (inv: SupplierInvoice) => void;
   onClose: () => void;
+  /** Gmail scan item: settle it so the scan never offers it again ('duplicate' from the duplicate warning) */
+  onDismissSource?: (outcome: 'dismissed' | 'duplicate') => void;
   queueRemaining?: number;
 }
 
@@ -128,6 +130,7 @@ export default function InvoiceReviewDrawer({
   onSave,
   onSaveAndWhitelist,
   onClose,
+  onDismissSource,
   queueRemaining = 0,
 }: Props) {
   const { categories } = useCategories();
@@ -408,7 +411,10 @@ export default function InvoiceReviewDrawer({
               <p className="font-semibold">Duplicate detected</p>
               <p>An invoice from <span className="font-medium">{duplicateOf.supplierName}</span> #{duplicateOf.invoiceNumber} already exists (saved {new Date(duplicateOf.createdAt).toLocaleDateString('cs-CZ')}).</p>
               <div className="flex gap-2 mt-1">
-                <button onClick={onClose} className="px-3 py-1.5 text-xs font-medium border border-amber-300 rounded-md hover:bg-amber-100">
+                <button
+                  onClick={() => (onDismissSource ? onDismissSource('duplicate') : onClose())}
+                  className="px-3 py-1.5 text-xs font-medium border border-amber-300 rounded-md hover:bg-amber-100"
+                >
                   Skip
                 </button>
                 <button onClick={() => handleSave(true)} disabled={saving} className="px-3 py-1.5 text-xs font-medium bg-amber-600 text-white rounded-md hover:bg-amber-700 disabled:opacity-50">
@@ -636,6 +642,15 @@ export default function InvoiceReviewDrawer({
               ⚑ Review needed
             </label>
             <div className="flex gap-2">
+            {onDismissSource && (
+              <button
+                onClick={() => onDismissSource('dismissed')}
+                title="Not an invoice — the Gmail scan won't offer this file again"
+                className="px-3 py-2 text-sm text-gray-400 hover:text-red-600"
+              >
+                Not an invoice
+              </button>
+            )}
             <button onClick={onClose} className="px-4 py-2 text-sm text-gray-600 hover:text-gray-800">Cancel</button>
             {!isEdit && onSaveAndWhitelist && (
               <button

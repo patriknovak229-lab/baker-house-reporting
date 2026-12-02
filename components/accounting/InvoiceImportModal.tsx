@@ -1,36 +1,38 @@
 'use client';
 import { useState, useRef } from 'react';
 import type { SupplierInvoiceSource } from '@/types/supplierInvoice';
+import {
+  GMAIL_SCAN_DEFAULT_SINCE,
+  GMAIL_WHOLE_MESSAGE,
+  type GmailRuleSkipped,
+  type GmailScanItem,
+  type GmailScanResponse,
+  type GmailScanSkipped,
+  type GmailSkipReason,
+} from '@/types/gmailScan';
+import { fetchGmailPdf, recordGmailOutcomes } from '@/utils/gmailScanClient';
 
-interface GmailAttachment {
-  messageId: string;
-  subject: string;
-  from: string;
-  date: string;
-  attachmentName: string;
-  attachmentSize: number;
-  data: string; // base64url
-  sourceType: 'email' | 'portal';
-}
-
-type GmailSkipReason = 'no_pdf' | 'login' | 'expired' | 'unreachable' | 'not_pdf';
-
-/** An email in the label that yielded no invoice PDF */
-interface GmailSkipped {
-  messageId: string;
-  subject: string;
-  from: string;
-  date: string;
-  reason: GmailSkipReason;
+/** One file for the import queue — either in hand, or downloaded when the queue reaches it (Gmail) */
+export interface ImportQueueItem {
+  file?: File;
+  load?: () => Promise<File>;
+  /** Gmail scan item — its outcome is recorded so the scan never offers it again */
+  gmail?: { messageId: string; itemKey: string; subject: string; from: string; fileName: string };
+  gmailMessageId?: string;
+  icloudFileName?: string;
+  driveSourceFileId?: string;
+  sourceType?: SupplierInvoiceSource;
 }
 
 const SKIP_REASON_LABEL: Record<GmailSkipReason, string> = {
-  login: 'Download link needs a login (e.g. your Alza account)',
+  login: 'Download link needs a login',
   expired: 'Download link has expired',
   unreachable: 'Download link did not respond',
   not_pdf: 'Download link did not return a PDF',
   no_pdf: 'No PDF attached and no download link',
 };
+
+const gmailKey = (item: { messageId: string; itemKey: string }) => `${item.messageId}|${item.itemKey}`;
 
 interface DriveFile {
   fileName: string;
@@ -41,9 +43,7 @@ interface DriveFile {
 }
 
 interface Props {
-  onProcessBatch: (
-    items: Array<{ file: File; gmailMessageId?: string; driveSourceFileId?: string; sourceType?: SupplierInvoiceSource }>
-  ) => void;
+  onProcessBatch: (items: ImportQueueItem[]) => void;
   onFileSelected: (file: File, sourceType: SupplierInvoiceSource) => void;
   onManual: () => void;
   onClose: () => void;
@@ -80,11 +80,14 @@ export default function InvoiceImportModal({ onProcessBatch, onFileSelected, onM
   const [dragging, setDragging] = useState(false);
   const [scanning, setScanning] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [gmailAttachments, setGmailAttachments] = useState<GmailAttachment[]>([]);
-  const [gmailSkipped, setGmailSkipped] = useState<GmailSkipped[]>([]);
+  const [gmailItems, setGmailItems] = useState<GmailScanItem[]>([]);
+  const [gmailSkipped, setGmailSkipped] = useState<GmailScanSkipped[]>([]);
   const [gmailNotScanned, setGmailNotScanned] = useState(0);
-  const [gmailOtaSkipped, setGmailOtaSkipped] = useState(0);
+  const [gmailRuleSkipped, setGmailRuleSkipped] = useState<GmailRuleSkipped[]>([]);
   const [gmailAccount, setGmailAccount] = useState<string | null>(null);
+  const [gmailSince, setGmailSince] = useState(GMAIL_SCAN_DEFAULT_SINCE);
+  const [gmailScanned, setGmailScanned] = useState(false);
+  const [dismissing, setDismissing] = useState<Set<string>>(new Set());
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [uploadFiles, setUploadFiles] = useState<File[]>([]);
   const [uploadSourceType, setUploadSourceType] = useState<'upload' | 'portal'>('upload');
@@ -128,39 +131,56 @@ export default function InvoiceImportModal({ onProcessBatch, onFileSelected, onM
   async function handleGmailScan() {
     setScanning(true);
     setError(null);
-    setGmailAttachments([]);
+    setGmailItems([]);
     setGmailSkipped([]);
     setGmailNotScanned(0);
-    setGmailOtaSkipped(0);
+    setGmailRuleSkipped([]);
+    setGmailScanned(false);
     setSelected(new Set());
     try {
-      const res = await fetch('/api/supplier-invoices/gmail-scan', { method: 'POST' });
+      const res = await fetch('/api/supplier-invoices/gmail-scan', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ since: gmailSince }),
+      });
       if (!res.ok) {
-        const err = await res.json() as { error?: string };
+        const err = await res.json().catch(() => ({})) as { error?: string };
         throw new Error(err.error ?? 'Gmail scan failed');
       }
-      const data = await res.json() as {
-        attachments: GmailAttachment[];
-        skipped?: GmailSkipped[];
-        notScanned?: number;
-        otaSkipped?: number;
-        account?: string;
-      };
-      setGmailAttachments(data.attachments);
-      setGmailSkipped(data.skipped ?? []);
-      setGmailNotScanned(data.notScanned ?? 0);
-      setGmailOtaSkipped(data.otaSkipped ?? 0);
+      const data = await res.json() as GmailScanResponse;
+      setGmailItems(data.items);
+      setGmailSkipped(data.skipped);
+      setGmailNotScanned(data.notScanned);
+      setGmailRuleSkipped(data.ruleSkipped);
       setGmailAccount(data.account ?? null);
+      setGmailScanned(true);
       // Auto-select all by default
-      setSelected(new Set(data.attachments.map((a) => a.messageId + a.attachmentName)));
-      if (data.attachments.length === 0 && (data.skipped ?? []).length === 0) {
-        setError('No new invoices found in your Gmail label.');
-      }
+      setSelected(new Set(data.items.map(gmailKey)));
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Gmail scan failed.');
     } finally {
       setScanning(false);
     }
+  }
+
+  /** Never offer these Gmail items again (not an invoice, already uploaded by hand, …) */
+  async function dismissGmail(entries: Array<{ messageId: string; itemKey: string; subject: string; from: string }>) {
+    const keys = entries.map(gmailKey);
+    setDismissing((prev) => new Set([...prev, ...keys]));
+    const ok = await recordGmailOutcomes(entries.map((e) => ({
+      messageId: e.messageId, itemKey: e.itemKey, outcome: 'dismissed' as const, subject: e.subject, from: e.from,
+    })));
+    setDismissing((prev) => { const next = new Set(prev); keys.forEach((k) => next.delete(k)); return next; });
+    if (!ok) { setError('Could not dismiss — try again.'); return; }
+    const gone = new Set(keys);
+    setGmailItems((prev) => prev.filter((i) => !gone.has(gmailKey(i))));
+    setGmailSkipped((prev) => prev.filter((m) => !gone.has(gmailKey({ messageId: m.messageId, itemKey: GMAIL_WHOLE_MESSAGE }))));
+    setSelected((prev) => new Set([...prev].filter((k) => !gone.has(k))));
+  }
+
+  function dismissAllSkipped() {
+    if (!confirm(`Stop offering these ${gmailSkipped.length} emails? Do this once their invoices are uploaded (or they are not invoices).`)) return;
+    dismissGmail(gmailSkipped.map((m) => ({ messageId: m.messageId, itemKey: GMAIL_WHOLE_MESSAGE, subject: m.subject, from: m.from })));
   }
 
   function toggleItem(key: string) {
@@ -172,18 +192,20 @@ export default function InvoiceImportModal({ onProcessBatch, onFileSelected, onM
   }
 
   function toggleAll() {
-    if (selected.size === gmailAttachments.length) {
+    if (selected.size === gmailItems.length) {
       setSelected(new Set());
     } else {
-      setSelected(new Set(gmailAttachments.map((a) => a.messageId + a.attachmentName)));
+      setSelected(new Set(gmailItems.map(gmailKey)));
     }
   }
 
   function handleProcessSelected() {
-    const items = gmailAttachments
-      .filter((a) => selected.has(a.messageId + a.attachmentName))
+    const items: ImportQueueItem[] = gmailItems
+      .filter((a) => selected.has(gmailKey(a)))
       .map((a) => ({
-        file: base64UrlToFile(a.data, a.attachmentName),
+        // Downloaded when the queue reaches it — the scan itself carries no PDF bytes
+        load: () => fetchGmailPdf(a),
+        gmail: { messageId: a.messageId, itemKey: a.itemKey, subject: a.subject, from: a.from, fileName: a.fileName },
         gmailMessageId: a.messageId,
         sourceType: a.sourceType as SupplierInvoiceSource,
       }));
@@ -240,7 +262,8 @@ export default function InvoiceImportModal({ onProcessBatch, onFileSelected, onM
     onProcessBatch(items);
   }
 
-  const allSelected = gmailAttachments.length > 0 && selected.size === gmailAttachments.length;
+  const allSelected = gmailItems.length > 0 && selected.size === gmailItems.length;
+  const gmailNothingNew = gmailScanned && gmailItems.length === 0 && gmailSkipped.length === 0;
   const allDriveSelected = driveFiles.length > 0 && driveSelected.size === driveFiles.length;
 
   return (
@@ -259,7 +282,7 @@ export default function InvoiceImportModal({ onProcessBatch, onFileSelected, onM
           {(['upload', 'gmail', 'drive'] as const).map((t) => (
             <button
               key={t}
-              onClick={() => { setTab(t); setError(null); setGmailAttachments([]); setSelected(new Set()); setDriveFiles([]); setDriveSelected(new Set()); }}
+              onClick={() => { setTab(t); setError(null); setGmailItems([]); setGmailScanned(false); setSelected(new Set()); setDriveFiles([]); setDriveSelected(new Set()); }}
               className={`flex-1 py-2.5 text-sm font-medium transition-colors ${
                 tab === t ? 'text-indigo-600 border-b-2 border-indigo-600' : 'text-gray-500 hover:text-gray-700'
               }`}
@@ -411,17 +434,37 @@ export default function InvoiceImportModal({ onProcessBatch, onFileSelected, onM
           {/* ── Gmail tab ── */}
           {tab === 'gmail' && (
             <div className="space-y-4">
-              <button
-                onClick={handleGmailScan}
-                disabled={scanning}
-                className="w-full py-2.5 bg-indigo-600 text-white text-sm font-medium rounded-lg hover:bg-indigo-700 disabled:opacity-50 flex items-center justify-center gap-2"
-              >
-                {scanning ? (
-                  <><div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />Scanning…</>
-                ) : 'Sync Gmail Label'}
-              </button>
+              <div className="flex items-center gap-2">
+                <label className="flex items-center gap-2 text-xs text-gray-600 whitespace-nowrap">
+                  Emails since
+                  <input
+                    type="date"
+                    value={gmailSince}
+                    onChange={(e) => setGmailSince(e.target.value || GMAIL_SCAN_DEFAULT_SINCE)}
+                    className="border border-gray-200 rounded-md px-2 py-1.5 text-xs text-gray-800 focus:outline-none focus:ring-1 focus:ring-indigo-400"
+                  />
+                </label>
+                <button
+                  onClick={handleGmailScan}
+                  disabled={scanning}
+                  className="flex-1 py-2.5 bg-indigo-600 text-white text-sm font-medium rounded-lg hover:bg-indigo-700 disabled:opacity-50 flex items-center justify-center gap-2"
+                >
+                  {scanning ? (
+                    <><div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />Scanning…</>
+                  ) : 'Sync Gmail Label'}
+                </button>
+              </div>
+              <p className="text-xs text-gray-400 -mt-2">
+                Each email is offered once: imported, duplicate, skipped or dismissed emails don&apos;t come back.
+              </p>
 
-              {gmailAttachments.length > 0 && (
+              {gmailNothingNew && (
+                <p className="text-xs text-gray-600 bg-gray-50 border border-gray-200 rounded-lg px-3 py-2">
+                  No new invoices in your Gmail label since {gmailSince}.
+                </p>
+              )}
+
+              {gmailItems.length > 0 && (
                 <div className="space-y-2">
                   {/* Select all row */}
                   <div className="flex items-center justify-between">
@@ -433,7 +476,7 @@ export default function InvoiceImportModal({ onProcessBatch, onFileSelected, onM
                         className="rounded border-gray-300 text-indigo-600 focus:ring-indigo-400"
                       />
                       <span className="text-xs font-medium text-gray-600">
-                        {selected.size} of {gmailAttachments.length} selected
+                        {selected.size} of {gmailItems.length} selected
                       </span>
                     </label>
                     <button onClick={toggleAll} className="text-xs text-indigo-600 hover:underline">
@@ -441,10 +484,10 @@ export default function InvoiceImportModal({ onProcessBatch, onFileSelected, onM
                     </button>
                   </div>
 
-                  {/* Attachment list */}
+                  {/* Item list */}
                   <div className="space-y-1.5 max-h-64 overflow-y-auto pr-1">
-                    {gmailAttachments.map((att) => {
-                      const key = att.messageId + att.attachmentName;
+                    {gmailItems.map((att) => {
+                      const key = gmailKey(att);
                       return (
                         <label
                           key={key}
@@ -462,14 +505,24 @@ export default function InvoiceImportModal({ onProcessBatch, onFileSelected, onM
                           />
                           <div className="min-w-0 flex-1">
                             <div className="flex items-center gap-1.5">
-                              <span className="font-medium text-sm text-gray-800 truncate">{att.attachmentName}</span>
+                              <span className="font-medium text-sm text-gray-800 truncate">{att.fileName}</span>
                               {att.sourceType === 'portal' && (
-                                <span className="flex-shrink-0 text-[10px] font-medium text-indigo-600 bg-indigo-50 px-1.5 py-0.5 rounded-full">portal</span>
+                                <span className="flex-shrink-0 text-[10px] font-medium text-indigo-600 bg-indigo-50 px-1.5 py-0.5 rounded-full">link</span>
                               )}
                             </div>
+                            <div className="text-xs text-gray-600 truncate">{att.subject}</div>
                             <div className="text-xs text-gray-500 truncate">{att.from}</div>
-                            <div className="text-xs text-gray-400">{att.date} · {Math.round(att.attachmentSize / 1024)} KB</div>
+                            <div className="text-xs text-gray-400">{att.date} · {Math.round(att.size / 1024)} KB</div>
                           </div>
+                          <button
+                            type="button"
+                            onClick={(e) => { e.preventDefault(); e.stopPropagation(); dismissGmail([att]); }}
+                            disabled={dismissing.has(key)}
+                            title="Not an invoice — don't offer it again"
+                            className="flex-shrink-0 text-[11px] text-gray-400 hover:text-red-600 disabled:opacity-50"
+                          >
+                            {dismissing.has(key) ? '…' : 'Dismiss'}
+                          </button>
                         </label>
                       );
                     })}
@@ -483,36 +536,50 @@ export default function InvoiceImportModal({ onProcessBatch, onFileSelected, onM
                 </p>
               )}
 
-              {gmailOtaSkipped > 0 && (
-                <p className="text-xs text-gray-600 bg-gray-50 border border-gray-200 rounded-lg px-3 py-2">
-                  {gmailOtaSkipped} Booking.com / Airbnb email{gmailOtaSkipped !== 1 ? 's' : ''} skipped — their commission is
-                  booked from the settlement report (Revenue → OTA settlements).
+              {gmailRuleSkipped.map((r) => (
+                <p key={r.ruleId} className="text-xs text-gray-600 bg-gray-50 border border-gray-200 rounded-lg px-3 py-2">
+                  {r.count} new {r.label} email{r.count !== 1 ? 's' : ''} not scanned — {r.note}
                 </p>
-              )}
+              ))}
 
               {gmailSkipped.length > 0 && (
                 <div className="bg-amber-50 border border-amber-200 rounded-lg px-3 py-2.5 text-xs text-amber-900 space-y-2">
-                  <p className="font-semibold">
-                    {gmailSkipped.length} email{gmailSkipped.length !== 1 ? 's' : ''} had no readable invoice — not imported
-                  </p>
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="font-semibold">
+                      {gmailSkipped.length} email{gmailSkipped.length !== 1 ? 's' : ''} had no readable invoice — not imported
+                    </p>
+                    <button onClick={dismissAllSkipped} className="text-amber-700 hover:text-red-600 underline whitespace-nowrap">
+                      Dismiss all
+                    </button>
+                  </div>
                   <p className="text-amber-800">
-                    Download each invoice from the supplier (Alza: Moje Alza → Objednávky) and upload it, then remove
-                    the Gmail label from the email so it stops showing up here.
+                    Download the invoice from the supplier and upload it, then click Dismiss so the email stops showing up here.
                   </p>
                   <div className="space-y-1.5 max-h-48 overflow-y-auto pr-1">
-                    {gmailSkipped.map((m) => (
-                      <a
-                        key={m.messageId}
-                        href={`https://mail.google.com/mail/${gmailAccount ? `?authuser=${encodeURIComponent(gmailAccount)}` : ''}#all/${m.messageId}`}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="block bg-white border border-amber-100 rounded-md px-2.5 py-1.5 hover:border-amber-300"
-                      >
-                        <span className="font-medium text-gray-800 block truncate">{m.subject}</span>
-                        <span className="text-gray-500 block truncate">{m.from} · {m.date}</span>
-                        <span className="text-amber-700">{SKIP_REASON_LABEL[m.reason]} · open in Gmail ↗</span>
-                      </a>
-                    ))}
+                    {gmailSkipped.map((m) => {
+                      const key = gmailKey({ messageId: m.messageId, itemKey: GMAIL_WHOLE_MESSAGE });
+                      return (
+                        <div key={m.messageId} className="flex items-start gap-2 bg-white border border-amber-100 rounded-md px-2.5 py-1.5">
+                          <a
+                            href={`https://mail.google.com/mail/${gmailAccount ? `?authuser=${encodeURIComponent(gmailAccount)}` : ''}#all/${m.messageId}`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="min-w-0 flex-1 hover:underline"
+                          >
+                            <span className="font-medium text-gray-800 block truncate">{m.subject}</span>
+                            <span className="text-gray-500 block truncate">{m.from} · {m.date}</span>
+                            <span className="text-amber-700">{SKIP_REASON_LABEL[m.reason]} · open in Gmail ↗</span>
+                          </a>
+                          <button
+                            onClick={() => dismissGmail([{ messageId: m.messageId, itemKey: GMAIL_WHOLE_MESSAGE, subject: m.subject, from: m.from }])}
+                            disabled={dismissing.has(key)}
+                            className="flex-shrink-0 text-[11px] text-amber-700 hover:text-red-600 disabled:opacity-50"
+                          >
+                            {dismissing.has(key) ? '…' : 'Dismiss'}
+                          </button>
+                        </div>
+                      );
+                    })}
                   </div>
                 </div>
               )}

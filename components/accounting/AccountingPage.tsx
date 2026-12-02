@@ -9,7 +9,7 @@ import type {
 } from '@/types/supplierInvoice';
 import { PieChart, Pie, Cell, Tooltip, ResponsiveContainer, Legend } from 'recharts';
 import SupplierInvoiceList from './SupplierInvoiceList';
-import InvoiceImportModal from './InvoiceImportModal';
+import InvoiceImportModal, { type ImportQueueItem } from './InvoiceImportModal';
 import InvoiceReviewDrawer from './InvoiceReviewDrawer';
 import CategoryManager from './CategoryManager';
 import WhitelistManager from './WhitelistManager';
@@ -26,7 +26,9 @@ import VouchersPage from './VouchersPage';
 import CommissionPage from './CommissionPage';
 import VatPage from './vat/VatPage';
 import type { BankTransaction } from '@/types/bankTransaction';
-import { isOtaSupplier } from '@/utils/otaSupplier';
+import { settlementSkipReason } from '@/utils/otaSupplier';
+import { recordGmailOutcomes } from '@/utils/gmailScanClient';
+import type { GmailScanOutcome } from '@/types/gmailScan';
 
 const PHASES = [
   { id: 1, label: 'Costs', description: 'Supplier invoices' },
@@ -50,6 +52,8 @@ interface DrawerState {
   duplicateOf?: SupplierInvoice;   // set when API returned 409 Conflict
   /** Whitelisted supplier that was NOT auto-saved — why (shown in the drawer) */
   autoSaveBlockers?: string[];
+  /** Gmail scan item behind this document — its outcome is recorded on save / dismiss */
+  gmail?: ImportQueueItem['gmail'];
 }
 
 interface GmailStatus {
@@ -58,12 +62,14 @@ interface GmailStatus {
   connectedAt?: string;
 }
 
-interface QueueItem {
-  file: File;
-  gmailMessageId?: string;
-  icloudFileName?: string;
-  driveSourceFileId?: string;
-  sourceType?: SupplierInvoiceSource;
+type QueueItem = ImportQueueItem;
+
+/** Record what happened to a Gmail scan item so the scan never offers it again (best-effort) */
+function recordGmail(gmail: QueueItem['gmail'], outcome: GmailScanOutcome, invoiceId?: string) {
+  if (!gmail) return;
+  void recordGmailOutcomes([{
+    messageId: gmail.messageId, itemKey: gmail.itemKey, outcome, invoiceId, subject: gmail.subject, from: gmail.from,
+  }]);
 }
 
 interface AutoSavedEntry {
@@ -292,8 +298,10 @@ export default function AccountingPage() {
   const [backfillMsg, setBackfillMsg] = useState<string | null>(null);
   const [queueRunning, setQueueRunning] = useState(false);
   const [skippedDupes, setSkippedDupes] = useState<Array<{ supplierName: string; invoiceNumber: string }>>([]);
-  /** Booking.com / Airbnb documents dropped during import — their commission comes from the settlement report */
+  /** Booking.com / Airbnb / Stripe-fee documents dropped during import — their cost comes from a settlement */
   const [skippedOta, setSkippedOta] = useState<Array<{ supplierName: string; invoiceNumber: string }>>([]);
+  /** Gmail PDFs the queue could not download (offered again on the next scan) */
+  const [failedDownloads, setFailedDownloads] = useState<Array<{ supplierName: string; invoiceNumber: string }>>([]);
   const [whitelistNotice, setWhitelistNotice] = useState<string | null>(null);
   const [vatFill, setVatFill] = useState<{
     running: boolean;
@@ -412,6 +420,7 @@ export default function AccountingPage() {
     invoiceSourceType: SupplierInvoiceSource = 'email',
     icloudFileName?: string,
     driveSourceFileId?: string,
+    gmail?: QueueItem['gmail'],
   ): Promise<void> {
     // Drive upload first
     let driveFileId: string | undefined;
@@ -481,12 +490,14 @@ export default function AccountingPage() {
         icloudFileName,
         driveSourceFileId,
         duplicateOf: data.existing,
+        gmail,
       });
       return;
     }
 
     if (res.ok) {
       const saved = await res.json() as SupplierInvoice;
+      recordGmail(gmail, 'imported', saved.id);
       setInvoices((prev) => [saved, ...prev]);
       setAutoSavedEntries((prev) => [...prev, {
         supplierName: saved.supplierName,
@@ -513,16 +524,40 @@ export default function AccountingPage() {
     const [next, ...rest] = remaining;
     setQueue(rest);
     setExtracting(true);
+    // Gmail items are downloaded only now — the scan itself carries no PDF bytes
+    let file = next.file;
+    if (!file && next.load) {
+      try {
+        file = await next.load();
+      } catch (e) {
+        setFailedDownloads((prev) => [...prev, {
+          supplierName: next.gmail?.subject ?? next.gmail?.fileName ?? 'Gmail item',
+          invoiceNumber: e instanceof Error ? e.message : 'download failed',
+        }]);
+      }
+    }
+    if (!file) {
+      setExtracting(false);
+      processNextInQueue(rest);
+      return;
+    }
+    const source = {
+      sourceType: next.sourceType ?? 'email',
+      gmailMessageId: next.gmailMessageId,
+      icloudFileName: next.icloudFileName,
+      driveSourceFileId: next.driveSourceFileId,
+      gmail: next.gmail,
+    } as const;
     try {
-      const compressed = await prepareImageFile(next.file);
+      const compressed = await prepareImageFile(file);
       const fd = new FormData();
       fd.append('file', compressed);
       const res = await fetch('/api/supplier-invoices/extract', { method: 'POST', body: fd });
       if (res.ok) {
         const extracted = enrichFromHistory(await res.json() as ExtractedInvoiceData, invoicesRef.current, whitelistRef.current);
-        // Booking.com / Airbnb commission is booked from the settlement report — never import their invoices
-        if (isOtaSupplier(extracted.supplierName, extracted.supplierICO)) {
-          skipOtaDocument(extracted, next.driveSourceFileId);
+        // Booking.com / Airbnb commission and Stripe fees are booked from settlements — never import their invoices
+        if (settlementSkipReason(extracted.supplierName, extracted.supplierICO)) {
+          skipSettlementDocument(extracted, next.driveSourceFileId, next.gmail);
           setExtracting(false);
           processNextInQueue(rest);
           return;
@@ -534,6 +569,7 @@ export default function AccountingPage() {
             supplierName: extracted.supplierName ?? dup.supplierName,
             invoiceNumber: extracted.invoiceNumber ?? dup.invoiceNumber,
           }]);
+          recordGmail(next.gmail, 'duplicate', dup.id);
           setExtracting(false);
           processNextInQueue(rest);
           return;
@@ -543,28 +579,33 @@ export default function AccountingPage() {
         const blockers = matched ? autoSaveBlockers(extracted, originalFor(extracted, invoicesRef.current)) : [];
         if (matched && blockers.length === 0) {
           setExtracting(false);
-          await autoSaveInvoice(extracted, matched, compressed, next.gmailMessageId, next.sourceType ?? 'email', next.icloudFileName, next.driveSourceFileId);
+          await autoSaveInvoice(extracted, matched, compressed, source.gmailMessageId, source.sourceType, source.icloudFileName, source.driveSourceFileId, source.gmail);
           // Continue with next item
           processNextInQueue(rest);
           return;
         }
-        setDrawerState({ extracted, file: compressed, existing: null, sourceType: next.sourceType ?? 'email', gmailMessageId: next.gmailMessageId, icloudFileName: next.icloudFileName, driveSourceFileId: next.driveSourceFileId, autoSaveBlockers: matched ? blockers : undefined });
+        setDrawerState({ extracted, file: compressed, existing: null, ...source, autoSaveBlockers: matched ? blockers : undefined });
       } else {
-        setDrawerState({ extracted: null, file: compressed, existing: null, sourceType: next.sourceType ?? 'email', gmailMessageId: next.gmailMessageId, icloudFileName: next.icloudFileName, driveSourceFileId: next.driveSourceFileId, extractionFailed: true });
+        setDrawerState({ extracted: null, file: compressed, existing: null, ...source, extractionFailed: true });
       }
     } catch {
-      setDrawerState({ extracted: null, file: next.file, existing: null, sourceType: next.sourceType ?? 'email', gmailMessageId: next.gmailMessageId, icloudFileName: next.icloudFileName, driveSourceFileId: next.driveSourceFileId, extractionFailed: true });
+      setDrawerState({ extracted: null, file, existing: null, ...source, extractionFailed: true });
     } finally {
       setExtracting(false);
     }
   }
 
-  /** Drop an OTA commission invoice (see utils/otaSupplier); a Drive original is never offered again. */
-  function skipOtaDocument(extracted: ExtractedInvoiceData, driveSourceFileId?: string) {
+  /**
+   * Drop a document whose cost is booked from a settlement (Booking.com / Airbnb
+   * commission, Stripe fees — see utils/otaSupplier); its Drive original or Gmail
+   * item is never offered again.
+   */
+  function skipSettlementDocument(extracted: ExtractedInvoiceData, driveSourceFileId?: string, gmail?: QueueItem['gmail']) {
     setSkippedOta((prev) => [...prev, {
       supplierName: extracted.supplierName ?? 'Booking.com / Airbnb',
       invoiceNumber: extracted.invoiceNumber ?? '—',
     }]);
+    recordGmail(gmail, 'booked_elsewhere');
     if (driveSourceFileId) {
       fetch('/api/supplier-invoices/drive-skip', {
         method: 'POST',
@@ -580,6 +621,7 @@ export default function AccountingPage() {
     setDriveFailures(0);
     setSkippedDupes([]);
     setSkippedOta([]);
+    setFailedDownloads([]);
     abortQueueRef.current = false;
     setQueueRunning(true);
     processNextInQueue(items);
@@ -596,9 +638,9 @@ export default function AccountingPage() {
       const res = await fetch('/api/supplier-invoices/extract', { method: 'POST', body: fd });
       if (res.ok) {
         const extracted = enrichFromHistory(await res.json() as ExtractedInvoiceData, invoices, whitelist);
-        if (isOtaSupplier(extracted.supplierName, extracted.supplierICO)) {
+        if (settlementSkipReason(extracted.supplierName, extracted.supplierICO)) {
           setSkippedOta([]);
-          skipOtaDocument(extracted);
+          skipSettlementDocument(extracted);
           return;
         }
         setDrawerState({ extracted, file: compressed, existing: null, sourceType });
@@ -654,6 +696,7 @@ export default function AccountingPage() {
     if (result.ok && hadFile && !inv.driveUrl) setDriveFailures((n) => n + 1);
     // Tidy the scan folder: move the imported receipt into _processed/<year>
     if (result.ok) archiveIcloudFile(inv.icloudFileName, inv.invoiceDate);
+    if (result.ok) recordGmail(drawerState?.gmail, 'imported', inv.id);
     setDrawerState(null);
     if (queue.length > 0) processNextInQueue(queue);
   }
@@ -664,6 +707,7 @@ export default function AccountingPage() {
       alert(saved.error);
       return;
     }
+    if (saved.ok) recordGmail(drawerState?.gmail, 'imported', inv.id);
     // Add supplier to whitelist
     try {
       const res = await fetch('/api/supplier-invoices/whitelist', {
@@ -799,6 +843,12 @@ export default function AccountingPage() {
   function handleDrawerClose() {
     setDrawerState(null);
     if (queue.length > 0) processNextInQueue(queue);
+  }
+
+  /** Gmail item settled from the drawer: not an invoice, or a duplicate the user skipped */
+  function handleDrawerDismiss(outcome: 'dismissed' | 'duplicate') {
+    recordGmail(drawerState?.gmail, outcome, outcome === 'duplicate' ? drawerState?.duplicateOf?.id : undefined);
+    handleDrawerClose();
   }
 
   function handleInvoiceUpdate(updated: SupplierInvoice) {
@@ -960,7 +1010,12 @@ export default function AccountingPage() {
       <SkippedDuplicatesBanner
         entries={skippedOta}
         onDismiss={() => setSkippedOta([])}
-        title={`${skippedOta.length} Booking.com / Airbnb invoice${skippedOta.length !== 1 ? 's' : ''} not imported — commission is booked from the settlement report (Revenue → OTA settlements)`}
+        title={`${skippedOta.length} invoice${skippedOta.length !== 1 ? 's' : ''} not imported — booked from a settlement instead (Booking.com / Airbnb: settlement report; Stripe fees: Stripe payout)`}
+      />
+      <SkippedDuplicatesBanner
+        entries={failedDownloads}
+        onDismiss={() => setFailedDownloads([])}
+        title={`${failedDownloads.length} Gmail PDF${failedDownloads.length !== 1 ? 's' : ''} could not be downloaded — sync Gmail again to retry`}
       />
 
       {/* Fill VAT rates result */}
@@ -1223,6 +1278,7 @@ export default function AccountingPage() {
           onSave={handleSave}
           onSaveAndWhitelist={drawerState.existing ? undefined : handleSaveAndWhitelist}
           onClose={handleDrawerClose}
+          onDismissSource={drawerState.gmail ? handleDrawerDismiss : undefined}
           queueRemaining={queue.length}
         />
       )}
