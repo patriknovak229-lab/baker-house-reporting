@@ -99,5 +99,35 @@ const OUTCOME_WEIGHT: Record<GmailScanOutcome, number> = {
 export function summaryOutcome(messageId: string, logged: LoggedItems): GmailScanOutcome | null {
   const items = logged.get(messageId);
   if (!items || items.size === 0) return null;
-  return [...items.values()].sort((a, b) => OUTCOME_WEIGHT[b] - OUTCOME_WEIGHT[a])[0];
+  return strongestOutcome([...items.values()]);
+}
+
+/** The outcome that best describes several items (imported > duplicate > … > dismissed) */
+export function strongestOutcome(outcomes: GmailScanOutcome[]): GmailScanOutcome | null {
+  return [...outcomes].sort((a, b) => OUTCOME_WEIGHT[b] - OUTCOME_WEIGHT[a])[0] ?? null;
+}
+
+/**
+ * Split a conversation's PDFs (see threadSiblingPdfs) into those still without
+ * an outcome and, when there are none left, the outcome that settles the
+ * labelled email that led to them. A PDF is settled by its own item outcome, a
+ * whole-message outcome on its message, or (from before the log) a saved
+ * invoice pointing at its message.
+ */
+export function planThreadPdfs<T extends { messageId: string; fileName: string }>(
+  pdfs: T[],
+  logged: LoggedItems,
+  legacyImported: Set<string>,
+): { open: T[]; settled: GmailScanOutcome | null } {
+  const open: T[] = [];
+  const done: GmailScanOutcome[] = [];
+  for (const pdf of pdfs) {
+    const items = logged.get(pdf.messageId);
+    const outcome = items?.get(GMAIL_WHOLE_MESSAGE)
+      ?? items?.get(pdf.fileName)
+      ?? (!items && legacyImported.has(pdf.messageId) ? 'imported' : undefined);
+    if (outcome) done.push(outcome);
+    else open.push(pdf);
+  }
+  return { open, settled: open.length === 0 ? strongestOutcome(done) : null };
 }

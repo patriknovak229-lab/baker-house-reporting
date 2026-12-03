@@ -7,7 +7,9 @@ import {
   isIsoDate,
   isMessageSettled,
   openAttachments,
+  planThreadPdfs,
   senderQuery,
+  strongestOutcome,
   summaryOutcome,
 } from './gmailScanPlan';
 
@@ -61,5 +63,39 @@ describe('openAttachments / summaryOutcome', () => {
   it('summarises a fully handled email with its strongest outcome', () => {
     expect(summaryOutcome('m', logged)).toBe('imported');
     expect(summaryOutcome('none', logged)).toBeNull();
+  });
+});
+
+describe('planThreadPdfs', () => {
+  const logged = groupLog([
+    { messageId: 'r1', itemKey: 'faktura.pdf', outcome: 'duplicate' },
+    { messageId: 'r2', itemKey: '*', outcome: 'dismissed' },
+  ]);
+  const pdfs = [
+    { messageId: 'r1', fileName: 'faktura.pdf' },
+    { messageId: 'r1', fileName: 'dodaci-list.pdf' },
+    { messageId: 'r2', fileName: 'vop.pdf' },
+    { messageId: 'legacy', fileName: 'stara.pdf' },
+  ];
+  it('offers conversation PDFs without an outcome and does not settle the labelled email yet', () => {
+    expect(planThreadPdfs(pdfs, logged, new Set(['legacy']))).toEqual({
+      open: [{ messageId: 'r1', fileName: 'dodaci-list.pdf' }],
+      settled: null,
+    });
+  });
+  it('settles the labelled email once every conversation PDF is handled (strongest outcome)', () => {
+    const handled = pdfs.filter((p) => p.fileName !== 'dodaci-list.pdf');
+    expect(planThreadPdfs(handled, logged, new Set(['legacy']))).toEqual({ open: [], settled: 'imported' });
+    expect(planThreadPdfs(handled.slice(0, 2), logged, new Set())).toEqual({ open: [], settled: 'duplicate' });
+  });
+  it('neither offers nor settles when the conversation has no PDFs', () => {
+    expect(planThreadPdfs([], logged, new Set())).toEqual({ open: [], settled: null });
+  });
+  it('a pre-log saved invoice only settles messages the log knows nothing about', () => {
+    expect(planThreadPdfs([{ messageId: 'r1', fileName: 'dodaci-list.pdf' }], logged, new Set(['r1'])).open).toHaveLength(1);
+  });
+  it('strongestOutcome ranks imported over the rest', () => {
+    expect(strongestOutcome(['dismissed', 'duplicate', 'imported'])).toBe('imported');
+    expect(strongestOutcome([])).toBeNull();
   });
 });

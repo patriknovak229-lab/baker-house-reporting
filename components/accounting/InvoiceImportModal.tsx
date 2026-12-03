@@ -509,8 +509,19 @@ export default function InvoiceImportModal({ onProcessBatch, onFileSelected, onM
                               {att.sourceType === 'portal' && (
                                 <span className="flex-shrink-0 text-[10px] font-medium text-indigo-600 bg-indigo-50 px-1.5 py-0.5 rounded-full">link</span>
                               )}
+                              {att.viaThread && (
+                                <span
+                                  title="This message has no Faktury label itself — it was found in the conversation of a labelled email"
+                                  className="flex-shrink-0 text-[10px] font-medium text-amber-700 bg-amber-50 px-1.5 py-0.5 rounded-full"
+                                >
+                                  in conversation
+                                </span>
+                              )}
                             </div>
                             <div className="text-xs text-gray-600 truncate">{att.subject}</div>
+                            {att.viaThread && (
+                              <div className="text-[11px] text-amber-700 truncate">Found via: {att.viaThread.subject}</div>
+                            )}
                             <div className="text-xs text-gray-500 truncate">{att.from}</div>
                             <div className="text-xs text-gray-400">{att.date} · {Math.round(att.size / 1024)} KB</div>
                           </div>

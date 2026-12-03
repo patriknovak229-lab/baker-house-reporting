@@ -10,7 +10,9 @@ import {
   messageHeaders,
   pdfAttachmentParts,
   resolveLinkedPdf,
+  threadSiblingPdfs,
   type MessagePart,
+  type ThreadPdf,
 } from '@/utils/gmailInvoice';
 import {
   GMAIL_SENDER_RULES,
@@ -20,8 +22,10 @@ import {
   isIsoDate,
   isMessageSettled,
   openAttachments,
+  planThreadPdfs,
   senderQuery,
   summaryOutcome,
+  type LoggedItems,
 } from '@/utils/gmailScanPlan';
 import {
   GMAIL_SCAN_DEFAULT_SINCE,
@@ -52,6 +56,16 @@ async function listMessageIds(gmail: gmail_v1.Gmail, q: string): Promise<string[
   return ids;
 }
 
+/** The invoice label's id (message labelIds carry ids, the env var holds the name); null if not found */
+async function findLabelId(gmail: gmail_v1.Gmail, name: string): Promise<string | null> {
+  try {
+    const labels = (await gmail.users.labels.list({ userId: 'me' })).data.labels ?? [];
+    return labels.find((l) => l.name?.toLowerCase() === name.toLowerCase())?.id ?? null;
+  } catch {
+    return null;
+  }
+}
+
 /** Map with at most `limit` calls in flight, results in input order */
 async function mapLimited<T, R>(items: T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
   const out = new Array<R>(items.length);
@@ -72,6 +86,11 @@ async function mapLimited<T, R>(items: T[], limit: number, fn: (item: T) => Prom
  * and only items without an outcome in gmail_scan_log are offered, so each email
  * is handled once. Returns metadata only; the queue downloads each PDF from
  * /gmail-scan/pdf when it gets to it.
+ *
+ * Per email: (1) its PDF attachments; (2) if none, PDFs in the other,
+ * unlabelled messages of its conversation; (3) else a PDF behind a body link;
+ * else it is listed as skipped — or settled, when its conversation's PDFs
+ * have all been handled.
  */
 export async function POST(request: Request) {
   const guard = await requireAccess('accounting', 'change');
@@ -89,6 +108,7 @@ export async function POST(request: Request) {
 
   // Only ids are listed here — cheap, even for a long label history
   const base = `label:${label} ${gmailAfterQuery(since)}`;
+  const labelIdPromise = findLabelId(gmail, label);
   const [mainIds, ...ruleIds] = await Promise.all([
     listMessageIds(gmail, `${base} ${excludeRuleSendersQuery()}`),
     ...GMAIL_SENDER_RULES.map((r) => listMessageIds(gmail, `${base} ${senderQuery(r.domains)}`)),
@@ -117,8 +137,36 @@ export async function POST(request: Request) {
   const batch = open.slice(0, MAX_NEW_MESSAGES);
   const notScanned = open.length - batch.length;
 
+  // Conversations of labelled emails without a PDF — fetched once per thread.
+  // Messages the scan reads by themselves (listed, or carrying the label even
+  // before `since`) are never offered a second time from a conversation.
+  const labelId = await labelIdPromise;
+  const listedIds = new Set(allIds);
+  const scannedOnItsOwn = (messageId: string, labelIds: string[]) =>
+    listedIds.has(messageId) || (labelId != null && labelIds.includes(labelId));
+  const conversations = new Map<string, Promise<{ pdfs: ThreadPdf[]; logged: LoggedItems }>>();
+  const conversationPdfs = (threadId: string) => {
+    let entry = conversations.get(threadId);
+    if (!entry) {
+      entry = (async () => {
+        try {
+          const thread = (await gmail.users.threads.get({ userId: 'me', id: threadId, format: 'full' })).data;
+          const messages = (thread.messages ?? []) as Array<{ id?: string | null; labelIds?: string[] | null; payload?: MessagePart | null }>;
+          const pdfs = threadSiblingPdfs(messages, scannedOnItsOwn);
+          const logged = pdfs.length > 0 ? groupLog(await readGmailScanLog([...new Set(pdfs.map((p) => p.messageId))])) : new Map();
+          return { pdfs, logged };
+        } catch {
+          // An unreadable conversation only means no extra PDFs this time
+          return { pdfs: [], logged: new Map() };
+        }
+      })();
+      conversations.set(threadId, entry);
+    }
+    return entry;
+  };
+
   const summaries: GmailOutcomeEntry[] = [];
-  const results = await mapLimited(batch, CONCURRENCY, async (id) => {
+  const results = await mapLimited(batch, CONCURRENCY, async (id): Promise<{ items?: GmailScanItem[]; skipped?: GmailScanSkipped }> => {
     let message: gmail_v1.Schema$Message;
     try {
       message = (await gmail.users.messages.get({ userId: 'me', id, format: 'full' })).data;
@@ -146,7 +194,22 @@ export async function POST(request: Request) {
       };
     }
 
-    // Layer 2: no attachment — the PDF behind a link in the body (Fakturoid, Stripe, portals)
+    // Layer 2: no attachment here — the invoice may sit in another message of the
+    // conversation (Gmail labels each message: the supplier's reply to our
+    // labelled request is often unlabelled). Offered under that message's own id.
+    const conversation = message.threadId
+      ? await conversationPdfs(message.threadId).then(({ pdfs, logged: threadLogged }) => planThreadPdfs(pdfs, threadLogged, legacyImported))
+      : { open: [] as ThreadPdf[], settled: null };
+    if (conversation.open.length > 0) {
+      return {
+        items: conversation.open.map((p): GmailScanItem => ({
+          messageId: p.messageId, itemKey: p.fileName, subject: p.subject, from: p.from, date: p.date,
+          fileName: p.fileName, size: p.size, sourceType: 'email', viaThread: { messageId: id, subject },
+        })),
+      };
+    }
+
+    // Layer 3: the PDF behind a link in the body (Fakturoid, Stripe, portals)
     const linked = await resolveLinkedPdf(extractBodyText(payload));
     if ('pdf' in linked) {
       return {
@@ -156,7 +219,26 @@ export async function POST(request: Request) {
         } satisfies GmailScanItem],
       };
     }
+
+    // Nothing of its own, and every PDF of its conversation already has an
+    // outcome: settle it so it stops showing up as "no PDF"
+    if (conversation.settled) {
+      summaries.push({
+        messageId: id, itemKey: GMAIL_WHOLE_MESSAGE, outcome: conversation.settled, subject, from,
+        note: 'invoice in the conversation already handled',
+      });
+      return {};
+    }
     return { skipped: { messageId: id, subject, from, date, reason: linked.reason } satisfies GmailScanSkipped };
+  });
+
+  // Two labelled emails of one conversation lead to the same PDFs — offer them once
+  const offered = new Set<string>();
+  const items = results.flatMap((r) => r.items ?? []).filter((it) => {
+    const key = `${it.messageId}|${it.itemKey}`;
+    if (offered.has(key)) return false;
+    offered.add(key);
+    return true;
   });
 
   // Best-effort: if this write fails the same emails are just settled on the next scan
@@ -167,7 +249,7 @@ export async function POST(request: Request) {
   }
 
   const response: GmailScanResponse = {
-    items: results.flatMap((r) => r.items ?? []),
+    items,
     skipped: results.flatMap((r) => (r.skipped ? [r.skipped] : [])),
     ruleSkipped,
     notScanned,

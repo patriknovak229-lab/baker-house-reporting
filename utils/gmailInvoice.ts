@@ -73,6 +73,38 @@ export function pdfAttachmentParts(payload: MessagePart | null | undefined): Pdf
   return out;
 }
 
+/** A PDF attachment of another message in a labelled email's conversation */
+export interface ThreadPdf extends PdfAttachmentPart {
+  messageId: string;
+  subject: string;
+  from: string;
+  date: string;
+}
+
+/** Messages that never carry an importable invoice */
+const NOT_IN_MAILBOX = ['TRASH', 'SPAM', 'DRAFT'];
+
+/**
+ * PDFs in the OTHER messages of a conversation. Gmail labels each message
+ * separately (the conversation view shows the union), so a supplier's reply
+ * carrying the invoice is often unlabelled while our own request in the same
+ * thread is. `scannedOnItsOwn` excludes messages the scan already reads by
+ * themselves (labelled / listed) — including the email being looked at.
+ */
+export function threadSiblingPdfs(
+  messages: Array<{ id?: string | null; labelIds?: string[] | null; payload?: MessagePart | null }>,
+  scannedOnItsOwn: (messageId: string, labelIds: string[]) => boolean,
+): ThreadPdf[] {
+  const out: ThreadPdf[] = [];
+  for (const m of messages) {
+    const labels = m.labelIds ?? [];
+    if (!m.id || scannedOnItsOwn(m.id, labels) || labels.some((l) => NOT_IN_MAILBOX.includes(l))) continue;
+    const headers = messageHeaders(m.payload);
+    for (const part of pdfAttachmentParts(m.payload)) out.push({ ...part, messageId: m.id, ...headers });
+  }
+  return out;
+}
+
 function base64UrlToBuffer(data: string): Buffer {
   return Buffer.from(data.replace(/-/g, '+').replace(/_/g, '/'), 'base64');
 }

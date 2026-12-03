@@ -43,6 +43,12 @@ export interface GmailScanItem {
   size: number;
   /** 'email' = real attachment, 'portal' = PDF behind a link in the email body */
   sourceType: 'email' | 'portal';
+  /**
+   * Set when the PDF sits in an unlabelled message of a labelled email's
+   * conversation (e.g. the supplier's reply to our labelled request) —
+   * messageId / subject above are the PDF's own message.
+   */
+  viaThread?: { messageId: string; subject: string };
 }
 
 /** Why an email produced no invoice PDF */

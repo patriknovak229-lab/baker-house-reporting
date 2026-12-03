@@ -9,6 +9,7 @@ import {
   pdfFileNameFrom,
   pdfLinksInHtml,
   platformPdfUrl,
+  threadSiblingPdfs,
 } from './gmailInvoice';
 
 describe('platformPdfUrl', () => {
@@ -126,5 +127,32 @@ describe('pdfAttachmentParts', () => {
       ['Faktura 1.pdf', 'A1'],
       ['VOP.PDF', 'A2'],
     ]);
+  });
+});
+
+describe('threadSiblingPdfs', () => {
+  const header = (subject: string, from: string) => [
+    { name: 'Subject', value: subject }, { name: 'From', value: from }, { name: 'Date', value: 'Tue, 1 Dec 2026 10:00:00 +0100' },
+  ];
+  const pdf = (name: string, id: string) => ({ mimeType: 'application/pdf', filename: name, body: { attachmentId: id, size: 10 } });
+  const thread = [
+    // our labelled request — no PDF, scanned on its own
+    { id: 'ours', labelIds: ['INBOX', 'Label_7'], payload: { headers: header('Žádost o fakturu', 'us@example.com'), parts: [] } },
+    // supplier's unlabelled reply with the invoice
+    { id: 'reply', labelIds: ['INBOX'], payload: { headers: header('RE: Žádost o fakturu', 'billing@supplier.example'), parts: [pdf('faktura.pdf', 'A1')] } },
+    // another labelled message of the same thread — handled by itself
+    { id: 'labelled', labelIds: ['Label_7'], payload: { headers: header('RE: RE:', 'billing@supplier.example'), parts: [pdf('other.pdf', 'A2')] } },
+    // trashed copy and a draft are never offered
+    { id: 'trashed', labelIds: ['TRASH'], payload: { parts: [pdf('old.pdf', 'A3')] } },
+    { id: 'draft', labelIds: ['DRAFT'], payload: { parts: [pdf('draft.pdf', 'A4')] } },
+  ];
+  it('returns PDFs of unlabelled messages only, with their own message id and headers', () => {
+    const found = threadSiblingPdfs(thread, (id, labels) => id === 'ours' || labels.includes('Label_7'));
+    expect(found.map((p) => [p.messageId, p.fileName, p.subject, p.from])).toEqual([
+      ['reply', 'faktura.pdf', 'RE: Žádost o fakturu', 'billing@supplier.example'],
+    ]);
+  });
+  it('finds nothing in a one-message conversation', () => {
+    expect(threadSiblingPdfs([thread[0]], (id) => id === 'ours')).toEqual([]);
   });
 });
