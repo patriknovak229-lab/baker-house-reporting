@@ -122,7 +122,7 @@ Dates, all YYYY-MM-DD:
 Amounts (numbers as printed, in the document's currency; currency as an ISO code such as CZK, EUR, USD):
 - totalAmount: the printed grand total INCLUDING VAT (e.g. "Celkem", "Celková částka", "Cena celkem", "K zaplacení celkem", "Total"). Read it — do not recompute it from line items. When the amount still to pay is 0 because the order was prepaid (e.g. "Celkem k úhradě 0,00", "Uhrazeno předem"), use the invoice value, not 0. For a credit note give the credited amount as a positive number.
 - vatAmount: total VAT (DPH) as printed; sum across rates when VAT is split between 12 % and 21 %. null when no Czech VAT is shown (reverse charge, foreign supplier, non-VAT payer). Positive for credit notes too.
-- vatBreakdown: one row per rate from the VAT recap table ("Rekapitulace DPH", "Přehled DPH", "DPH z"): rate in percent, base = amount WITHOUT VAT, vat = the VAT. If only the gross per rate is printed, base = gross − vat. Empty array when there is no VAT table.
+- vatBreakdown: one row per rate from the VAT recap table ("Rekapitulace DPH", "Přehled DPH", "DPH z"): rate in percent, base = amount WITHOUT VAT, vat = the VAT. On till-receipt lines like "12% DPH z 623,39 = 74,81" the number after "z" is already the base WITHOUT VAT — do not subtract the VAT from it; the rows' base + VAT must add up to the total. If only the gross per rate is printed, base = gross − vat. Empty array when there is no VAT table.
 
 suggestedCategory: the best fit from this list, or null:
 ${categoryList}

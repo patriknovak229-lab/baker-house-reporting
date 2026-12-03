@@ -28,6 +28,7 @@ export const KNOWN_SUPPLIERS: KnownSupplier[] = [
   { id: 'alza',      name: 'Alza.cz a.s.',                  ico: '27082440',    namePattern: /\balza\b/i,             category: 'consumables' },
   { id: 'action',    name: 'Action Retail Czech s.r.o.',    ico: '03439747',    namePattern: /\baction\b/i,           category: 'consumables' },
   { id: 'makro',     name: 'MAKRO Cash & Carry ČR s.r.o.',  ico: '26450691',    namePattern: /\bma[ck]ro\b/i,         category: 'consumables' },
+  { id: 'penny',     name: 'Penny Market s.r.o.',           ico: '64945880',    namePattern: /\bpenny\b/i,            category: 'consumables' },
   { id: 'google',    name: 'Google Cloud EMEA Limited',                         namePattern: /\bgoogle\b/i,           category: 'software' },
   { id: 'beds24',    name: 'Beds24 GmbH',                   ico: 'DE328454604', namePattern: /\bbeds\s?24\b/i,        category: 'software' },
   { id: 'anthropic', name: 'Anthropic, PBC',                                    namePattern: /\banthropic\b/i,        category: 'software' },

@@ -47,7 +47,9 @@ describe('findKnownSupplier', () => {
     expect(findKnownSupplier('IKEA BRNO', null)?.category).toBe('equipment');
     expect(findKnownSupplier('Makro Cash & Carry', null)?.category).toBe('consumables');
     expect(findKnownSupplier('Google Ireland Limited', null)?.category).toBe('software');
-    expect(findKnownSupplier('Penny Market s.r.o.', '64945880')).toBeNull();
+    expect(findKnownSupplier('PENNY MARKET S.R.O.', null)?.name).toBe('Penny Market s.r.o.');
+    expect(findKnownSupplier(null, '64945880')?.id).toBe('penny');
+    expect(findKnownSupplier('Pekárna U Nádraží s.r.o.', '12345678')).toBeNull();
   });
 });
 

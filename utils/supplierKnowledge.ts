@@ -69,6 +69,16 @@ export const SUPPLIER_KNOWLEDGE = `
 - Till receipt; date printed with a 2-digit year ("Datum: 20.4.26" = 2026-04-20). invoiceNumber: "Ticket" (e.g. 156434).
 - VAT table: the "Zdanitelná částka" column is the GROSS amount INCLUDING VAT (e.g. 765,00 with "částka daně" 132,77). In vatBreakdown put base = Zdanitelná částka − částka daně (e.g. 632,23), vat = částka daně.
 
+## Penny Market s.r.o.   (IČO 64945880)
+- Supermarket till receipt ("STVRZENKA PRO ZÁKAZNÍKA"), usually a phone photo. supplierName: "Penny Market s.r.o.". documentType: "receipt".
+- totalAmount: "Celkem Kč" (= the "PRIJATO plateb.karta" card amount), e.g. 1 306,00.
+- invoiceNumber: the "EV-Č:" value near the bottom (format store-date-till-number, e.g. 0123-20261107-03-1234). invoiceDate: the date under the store address (DD.MM.YYYY).
+- VAT lines at the bottom read "C : 12% DPH z 623.39 = 74.81" and "D : 21% DPH z 502.31 = 105.49" — i.e. "12 % VAT FROM a base of 623.39 = 74.81". The number after "z" is the base WITHOUT VAT; the number after "=" is the VAT. CRITICAL: do NOT subtract the VAT from the "z" number — it is already net (unlike PEPCO, whose column is gross).
+- vatBreakdown: one row per line, e.g. [{rate 12, base 623.39, vat 74.81}, {rate 21, base 502.31, vat 105.49}]. vatAmount: the sum of the "=" values (e.g. 180.30).
+- Cross-check before answering: base + VAT over all rows = Celkem (623.39 + 74.81 + 502.31 + 105.49 = 1 306.00), and each VAT = base × rate to the haléř (623.39 × 12 % = 74.81). A row a few haléře off means a blurred digit was misread (e.g. 20.66 read for 20.86 = 12 % of 173.84) — re-read it.
+- Item rows end with the rate letter: C = 12 % (food), D = 21 % (household, drugstore).
+- category: consumables
+
 ## MAKRO Cash & Carry CR s.r.o.   (IČ 26450691, DIČ CZ26450691)
 - Multi-page wholesale invoice ("FAKTURA - DAŇOVÝ DOKLAD"). Always use the FINAL grand total, never a per-page or pre-VAT subtotal.
 - totalAmount: "Celková částka" (= "Platba kartou" = the card amount), VAT-inclusive, e.g. 11 061,73.
