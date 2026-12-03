@@ -1,11 +1,11 @@
 'use client';
 import { useState, useMemo } from 'react';
-import type { BankTransaction, BankTransactionState } from '@/types/bankTransaction';
+import type { BankTransaction } from '@/types/bankTransaction';
 import { IGNORE_CATEGORIES, RECURRING_COST_CATEGORIES } from '@/types/bankTransaction';
 import type { SupplierInvoice } from '@/types/supplierInvoice';
 import type { SettlementGroup } from '@/types/settlementGroup';
 import { formatCurrency, formatDate } from '@/utils/formatters';
-import { findSuggestion, learnCounterparties } from '@/utils/bankInvoiceMatch';
+import { type BankStatusKey, type PayeeTag, displayStatus } from '@/utils/bankListStatus';
 
 type SortCol = 'date' | 'counterparty' | 'amount';
 type SortDir = 'asc' | 'desc';
@@ -16,14 +16,19 @@ interface Props {
   invoices: SupplierInvoice[];
   groups: SettlementGroup[];
   expandedGroups: Set<string>;
+  /** Unmatched debits with a candidate invoice (tx id → invoice) — the "Reconcilable" rows */
+  reconcilable: Map<string, SupplierInvoice>;
+  /** Outgoing payments to known / whitelisted / repeat payees (tx id → why) */
+  payeeTags: Map<string, PayeeTag>;
   onSelect: (tx: BankTransaction) => void;
   onToggleGroup: (id: string) => void;
   onOpenGroup: (group: SettlementGroup) => void;
   onDismissSuggestion?: (tx: BankTransaction) => void;
 }
 
-const STATE_BADGE: Record<BankTransactionState, { label: string; className: string }> = {
+const STATE_BADGE: Record<BankStatusKey, { label: string; className: string }> = {
   unmatched:      { label: 'Unmatched',      className: 'bg-amber-100 text-amber-700'    },
+  reconcilable:   { label: '✦ Reconcilable', className: 'bg-fuchsia-100 text-fuchsia-700 ring-1 ring-fuchsia-300' },
   reconciled:     { label: 'Reconciled',     className: 'bg-green-100 text-green-700'    },
   recurring_cost: { label: 'Recurring cost', className: 'bg-blue-100 text-blue-700'      },
   ignored:        { label: 'Ignored',        className: 'bg-gray-100 text-gray-500'      },
@@ -60,23 +65,11 @@ type DisplayRow =
   | { type: 'transaction'; tx: BankTransaction; inGroup: boolean };
 
 export default function BankTransactionList({
-  transactions, allTransactions, invoices, groups, expandedGroups, onSelect, onToggleGroup, onOpenGroup, onDismissSuggestion,
+  transactions, allTransactions, invoices, groups, expandedGroups, reconcilable, payeeTags,
+  onSelect, onToggleGroup, onOpenGroup, onDismissSuggestion,
 }: Props) {
   const [sortCol, setSortCol] = useState<SortCol>('date');
   const [sortDir, setSortDir] = useState<SortDir>('desc');
-
-  // Per-row suggested invoice match (unmatched debits only, unless already dismissed)
-  const suggestions = useMemo(() => {
-    const memory = learnCounterparties(allTransactions, invoices);
-    const m = new Map<string, SupplierInvoice>();
-    for (const tx of transactions) {
-      if (tx.direction === 'debit' && tx.state === 'unmatched' && !tx.suggestionDismissed) {
-        const s = findSuggestion(tx, invoices, memory);
-        if (s) m.set(tx.id, s);
-      }
-    }
-    return m;
-  }, [transactions, allTransactions, invoices]);
 
   function toggleSort(col: SortCol) {
     if (sortCol === col) setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'));
@@ -214,7 +207,9 @@ export default function BankTransactionList({
 
             // Normal transaction row
             const { tx, inGroup } = row;
-            const badge = STATE_BADGE[tx.state];
+            const badge = STATE_BADGE[displayStatus(tx, reconcilable)];
+            const candidate = reconcilable.get(tx.id);
+            const payee     = payeeTags.get(tx.id);
             const linkedInvoiceIdList = tx.invoiceIds?.length ? tx.invoiceIds : (tx.invoiceId ? [tx.invoiceId] : []);
             const linkedInvoices = linkedInvoiceIdList
               .map((invId) => invoiceMap.get(invId))
@@ -237,34 +232,29 @@ export default function BankTransactionList({
               <tr
                 key={tx.id}
                 onClick={() => onSelect(tx)}
-                className={`cursor-pointer hover:bg-gray-50 transition-colors ${inGroup ? 'bg-violet-50/30' : ''}`}
+                className={`cursor-pointer transition-colors ${
+                  candidate ? 'bg-fuchsia-50/50 hover:bg-fuchsia-50' : `hover:bg-gray-50 ${inGroup ? 'bg-violet-50/30' : ''}`
+                }`}
               >
-                <td className={`px-4 py-3 text-gray-600 whitespace-nowrap ${inGroup ? 'pl-10' : ''}`}>
+                <td className={`px-4 py-3 text-gray-600 whitespace-nowrap ${inGroup ? 'pl-10' : ''} ${
+                  candidate ? 'shadow-[inset_3px_0_0_var(--color-fuchsia-400)]' : ''
+                }`}>
                   {formatDate(tx.date)}
                 </td>
-                <td className="px-4 py-3 max-w-[220px]">
+                <td className="px-4 py-3 max-w-[240px]">
                   {/* When the bank gives no counterparty name (standing orders, transfers),
-                      fall back to the payment purpose so the row isn't just "—". */}
-                  <div className="flex items-center gap-1.5">
-                    <p className="text-gray-800 truncate">{tx.counterpartyName || tx.description || tx.myDescription || '—'}</p>
-                    {(() => {
-                      const sug = suggestions.get(tx.id);
-                      if (!sug) return null;
-                      return (
-                        <span className="inline-flex items-center gap-0.5 flex-shrink-0"
-                          title={`Suggested match: ${sug.supplierName} · ${sug.invoiceNumber}`}>
-                          <span className="text-indigo-500 text-xs" aria-label="Match suggested">✦</span>
-                          {onDismissSuggestion && (
-                            <button
-                              onClick={(e) => { e.stopPropagation(); onDismissSuggestion(tx); }}
-                              className="text-gray-300 hover:text-red-500 text-xs leading-none"
-                              title="Not a match — hide"
-                            >×</button>
-                          )}
-                        </span>
-                      );
-                    })()}
-                  </div>
+                      fall back to the payment purpose so the row isn't just "—".
+                      Known / whitelisted payees get a coloured chip (legend above the table). */}
+                  <p className="truncate text-gray-800 leading-6" title={payee?.reason}>
+                    <span className={
+                      payee?.kind === 'recurring' ? 'px-1.5 py-0.5 rounded-md bg-blue-50 ring-1 ring-blue-200 text-blue-950'
+                      : payee ? 'px-1.5 py-0.5 rounded-md bg-sky-50 ring-1 ring-sky-200 text-sky-950'
+                      : ''
+                    }>
+                      {payee?.kind === 'recurring' && <span className="mr-1 text-blue-500" aria-hidden>↻</span>}
+                      {tx.counterpartyName || tx.description || tx.myDescription || '—'}
+                    </span>
+                  </p>
                   {tx.counterpartyAccount && (
                     <p className="text-xs text-gray-400 truncate">{tx.counterpartyAccount}</p>
                   )}
@@ -324,6 +314,24 @@ export default function BankTransactionList({
                   ) : linkedTx ? (
                     <span className="text-xs text-teal-700">
                       {linkedTx.counterpartyName ?? '—'} · {formatCurrency(linkedTx.amount)}
+                    </span>
+                  ) : candidate ? (
+                    // Not auto-matched, but a candidate invoice exists — opening the row pre-selects it
+                    <span className="inline-flex items-center gap-1 max-w-full rounded-md border border-dashed border-fuchsia-300 bg-fuchsia-50 pl-2 pr-1 py-0.5 text-xs text-fuchsia-800"
+                      title={`Candidate invoice — open the row to confirm the match\n${candidate.supplierName} · ${candidate.invoiceNumber} · ${formatDate(candidate.invoiceDate)}`}>
+                      <span aria-hidden>✦</span>
+                      <span className="truncate">
+                        <span className="font-medium">{candidate.invoiceNumber}</span> · {candidate.supplierName}
+                        <span className="text-fuchsia-500"> · {formatCurrency(candidate.amountCZK)}</span>
+                      </span>
+                      {onDismissSuggestion && (
+                        <button
+                          onClick={(e) => { e.stopPropagation(); onDismissSuggestion(tx); }}
+                          className="ml-0.5 w-4 h-4 flex-shrink-0 flex items-center justify-center rounded text-fuchsia-300 hover:text-red-500 hover:bg-white"
+                          title="Not a match — hide"
+                          aria-label="Not a match — hide"
+                        >×</button>
+                      )}
                     </span>
                   ) : tx.state === 'recurring_cost' ? (
                     <span className="text-xs text-blue-600">{costCat ?? 'Recurring'}{tx.costNote ? ` · ${tx.costNote}` : ''}</span>

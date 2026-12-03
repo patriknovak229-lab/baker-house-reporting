@@ -1054,6 +1054,7 @@ export default function AccountingPage() {
           onInvoiceUpdate={handleInvoiceUpdate}
           transactions={bankTransactions}
           onTransactionsChange={setBankTransactions}
+          knownSupplierInvoiceIds={knownSupplierInvoiceIds}
         />
       )}
 
