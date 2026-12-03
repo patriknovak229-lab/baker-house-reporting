@@ -3,7 +3,7 @@ import { useState, useMemo, useEffect } from 'react';
 import type { SettlementGroup, SettlementSource } from '@/types/settlementGroup';
 import type { BankTransaction } from '@/types/bankTransaction';
 import type { ExtractedSettlementData } from '@/app/api/revenue-invoices/extract-settlement/route';
-import { formatCurrency, formatDate } from '@/utils/formatters';
+import { formatCurrency, formatMonthDate } from '@/utils/formatters';
 
 interface Props {
   /** create mode: freshly extracted report, not yet saved */
@@ -146,7 +146,7 @@ export default function OtaSettlementDrawer({
     const q = txSearch.toLowerCase();
     return transactions
       .filter((t) => t.direction === 'credit' && t.state === 'revenue')
-      .filter((t) => !q || (t.counterpartyName ?? '').toLowerCase().includes(q) || formatDate(t.date).includes(txSearch) || String(t.amount).includes(txSearch))
+      .filter((t) => !q || (t.counterpartyName ?? '').toLowerCase().includes(q) || formatMonthDate(t.date).includes(txSearch) || String(t.amount).includes(txSearch))
       .sort((a, b) => b.date.localeCompare(a.date));
   }, [transactions, current, txSearch]);
 
@@ -362,7 +362,7 @@ export default function OtaSettlementDrawer({
                     <div key={tx.id} className="flex items-center gap-2 border border-gray-100 rounded-lg px-3 py-2">
                       <div className="min-w-0 flex-1">
                         <p className="text-sm text-gray-800 truncate">{tx.counterpartyName ?? '—'}</p>
-                        <p className="text-xs text-gray-400">{formatDate(tx.date)}</p>
+                        <p className="text-xs text-gray-400">{formatMonthDate(tx.date)}</p>
                       </div>
                       <p className="text-sm font-semibold text-green-700 whitespace-nowrap">+{formatCurrency(tx.amount)}</p>
                       <button onClick={() => { void handleRemoveTx(tx.id); }} disabled={busyTx === tx.id} className="text-xs text-gray-400 hover:text-red-500 ml-1 flex-shrink-0 disabled:opacity-50">Remove</button>
@@ -383,7 +383,7 @@ export default function OtaSettlementDrawer({
                       <button key={tx.id} onClick={() => { void handleAddTx(tx.id); }} disabled={busyTx === tx.id} className="w-full flex items-center gap-2 border border-gray-100 rounded-lg px-3 py-2 hover:border-indigo-300 hover:bg-indigo-50 text-left transition-colors disabled:opacity-50">
                         <div className="min-w-0 flex-1">
                           <p className="text-sm text-gray-800 truncate">{tx.counterpartyName ?? '—'}</p>
-                          <p className="text-xs text-gray-400">{formatDate(tx.date)}</p>
+                          <p className="text-xs text-gray-400">{formatMonthDate(tx.date)}</p>
                         </div>
                         <p className="text-sm font-medium text-green-600 whitespace-nowrap">+{formatCurrency(tx.amount)}</p>
                         <span className="text-xs text-indigo-600 ml-1 flex-shrink-0">Link</span>

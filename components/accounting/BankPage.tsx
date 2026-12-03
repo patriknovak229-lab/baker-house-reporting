@@ -44,6 +44,7 @@ const STATUS_FILTERS: { value: BankStatusKey; label: string; dot: string }[] = [
   { value: 'net_settlement', label: 'Net settlements',   dot: 'bg-cyan-500'    },
   { value: 'refund',         label: 'Refunds',           dot: 'bg-teal-500'    },
   { value: 'partial_refund', label: 'Partial refunds',   dot: 'bg-teal-300'    },
+  { value: 'money_movement', label: 'Money movements',   dot: 'bg-slate-500'   },
   { value: 'ignored',        label: 'Ignored',           dot: 'bg-gray-400'    },
   { value: 'non_deductible', label: 'Non-deductible',    dot: 'bg-rose-500'    },
 ];
@@ -254,7 +255,7 @@ export default function BankPage({
           }
         }
       }
-    } else if (updated.state === 'unmatched' || updated.state === 'recurring_cost' || updated.state === 'ignored' || updated.state === 'non_deductible' || updated.state === 'revenue') {
+    } else if (updated.state === 'unmatched' || updated.state === 'recurring_cost' || updated.state === 'ignored' || updated.state === 'money_movement' || updated.state === 'non_deductible' || updated.state === 'revenue') {
       const prev = transactions.find((t) => t.id === updated.id);
       for (const invId of prev ? linkedInvoiceIds(prev) : []) {
         const inv = invoices.find((i) => i.id === invId);

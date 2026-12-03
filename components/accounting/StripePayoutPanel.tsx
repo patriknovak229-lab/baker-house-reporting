@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react';
 import type { BankTransaction } from '@/types/bankTransaction';
 import type { SettlementGroup } from '@/types/settlementGroup';
 import type { StripeSettlementPlan } from '@/utils/stripeSettlement';
-import { formatAmount, formatDate } from '@/utils/formatters';
+import { formatAmount, formatMonthDate } from '@/utils/formatters';
 
 interface Props {
   transaction: BankTransaction;
@@ -73,7 +73,7 @@ export default function StripePayoutPanel({ transaction: tx, onBooked }: Props) 
     <div className="space-y-3">
       <p className="text-xs text-gray-500">
         Web bookings paid by card are settled like Booking / Airbnb: revenue for the bookings in this payout,
-        Stripe&apos;s fees as a cost, all dated {formatDate(tx.date)}. Bookings that already have a revenue record
+        Stripe&apos;s fees as a cost, all dated {formatMonthDate(tx.date)}. Bookings that already have a revenue record
         (payment link, invoice issued on request) are linked, not counted again.
       </p>
 
@@ -91,7 +91,7 @@ export default function StripePayoutPanel({ transaction: tx, onBooked }: Props) 
                       {reservationNumbers.length > 0 && <span className="text-gray-400"> · {reservationNumbers.join(', ')}</span>}
                     </p>
                     <p className="text-xs text-gray-500">
-                      paid {formatDate(line.date)}{stay ? ` · stay ${stay}` : ''}{source === 'payment_link' ? ' · payment link' : ''}
+                      paid {formatMonthDate(line.date)}{stay ? ` · stay ${stay}` : ''}{source === 'payment_link' ? ' · payment link' : ''}
                     </p>
                     <p className={`text-[11px] ${covered.length ? 'text-teal-700' : 'text-indigo-600'}`}>
                       {covered.length

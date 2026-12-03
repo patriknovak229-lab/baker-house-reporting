@@ -1,7 +1,7 @@
 'use client';
 import { useRef, useState } from 'react';
 import type { SupplierInvoice, SupplierInvoiceStatus } from '@/types/supplierInvoice';
-import { formatCurrency, formatAmount } from '@/utils/formatters';
+import { formatCurrency, formatAmount, formatMonthDate } from '@/utils/formatters';
 import { useCategories } from './useCategories';
 import { textColorFor } from '@/utils/categoryColors';
 import { findOriginalInvoice } from '@/utils/invoiceChecks';
@@ -80,15 +80,8 @@ function StatusBadge({ status, settlementGroupId }: { status: SupplierInvoiceSta
 
 type SortCol = 'invoiceDate' | 'dueDate' | 'amount';
 
-const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-
-/** 'YYYY-MM-DD' → 'Oct-09-2026' (unambiguous month name). Anything else passes through. */
-export function formatInvoiceDate(iso: string | undefined | null): string {
-  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso ?? '');
-  if (!m) return iso ?? '';
-  const month = MONTHS[Number(m[2]) - 1];
-  return month ? `${month}-${m[3]}-${m[1]}` : iso!;
-}
+/** 'YYYY-MM-DD' → 'Oct-09-2026' — shared with the Bank and Revenue tabs. */
+export const formatInvoiceDate = formatMonthDate;
 
 /**
  * Rough CZK value used ONLY to order the Amount column when currencies are mixed

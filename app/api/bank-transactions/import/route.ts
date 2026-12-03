@@ -6,6 +6,7 @@ import { readAllSupplierInvoices, writeAllSupplierInvoices } from '@/utils/suppl
 import { readAllBankTransactions, writeAllBankTransactions } from '@/utils/bankTransactionsStore';
 import { readAllBankCostWhitelist } from '@/utils/bankCostWhitelistStore';
 import { findAutoMatches, learnCounterparties } from '@/utils/bankInvoiceMatch';
+import { findMoneyMovements, moneyMovementPatch } from '@/utils/ownAccountMovement';
 import { decodeCsvBytes, parseKbCsv, selectNewRows } from '@/utils/kbCsv';
 
 /**
@@ -78,9 +79,15 @@ export async function POST(request: Request) {
   let autoClassified = 0;
   const updatedInvoices = [...invoices];
 
+  // Transfers between own accounts (savings) — label before anything else can claim them.
+  for (const { tx, reason } of findMoneyMovements(newTxs)) {
+    Object.assign(tx, moneyMovementPatch(now, reason));
+    autoClassified++;
+  }
+
   // Whitelist wins over invoice matching — these payments never have an invoice.
   for (const tx of newTxs) {
-    if (tx.direction !== 'debit') continue;
+    if (tx.direction !== 'debit' || tx.state !== 'unmatched') continue;
     const rule = costRules.find((r) => matchesCostRule(tx, r));
     if (rule) {
       tx.state = 'recurring_cost';

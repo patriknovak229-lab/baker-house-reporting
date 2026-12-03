@@ -10,6 +10,7 @@ export type BankTransactionState =
   | 'refund'          // incoming payment that fully refunds a prior debit
   | 'partial_refund'  // incoming payment that partially refunds a prior debit
   | 'net_settlement' // incoming payment where OTA/platform deducted fees before remitting
+  | 'money_movement' // transfer between the company's own accounts (e.g. savings) — no P&L/VAT impact
   | 'grouped';       // credit transaction is part of a named settlement group
 
 export const IGNORE_CATEGORIES = [
@@ -78,7 +79,8 @@ export interface BankTransaction {
   commissionSettlementId?: string;
   /** SettlementGroup.id — set when state === 'grouped' */
   settlementGroupId?: string;
-  /** IGNORE_CATEGORIES id — set when state === 'ignored' */
+  /** IGNORE_CATEGORIES id — set when state === 'ignored'. `ignoreNote` also holds
+   *  the free note for 'money_movement' and the revenue note for credits. */
   ignoreCategory?: IgnoreCategoryId;
   ignoreNote?: string;
   /** RECURRING_COST_CATEGORIES id — set when state === 'recurring_cost' */

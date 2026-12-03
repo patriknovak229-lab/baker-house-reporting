@@ -4,7 +4,8 @@ import type { BankTransaction, IgnoreCategoryId, RecurringCostCategoryId } from 
 import { IGNORE_CATEGORIES, RECURRING_COST_CATEGORIES } from '@/types/bankTransaction';
 import type { SupplierInvoice } from '@/types/supplierInvoice';
 import type { SettlementGroup } from '@/types/settlementGroup';
-import { formatAmount, formatDate, formatCurrency } from '@/utils/formatters';
+import { ownAccountReason } from '@/utils/ownAccountMovement';
+import { formatAmount, formatMonthDate, formatCurrency } from '@/utils/formatters';
 import { findSuggestion, learnCounterparties, nameOverlap } from '@/utils/bankInvoiceMatch';
 import { isOpenStripeCredit } from '@/utils/stripeSettlement';
 import StripePayoutPanel from './StripePayoutPanel';
@@ -30,11 +31,14 @@ function Detail({ label, value }: { label: string; value?: string | null }) {
   );
 }
 
-type DebitMode  = 'match' | 'recurring_cost' | 'ignore' | 'non_deductible';
-type CreditMode = 'note' | 'credit_note' | 'stripe_payout' | 'refund' | 'partial_refund' | 'net_settlement' | 'settlement_group';
+type DebitMode  = 'match' | 'recurring_cost' | 'ignore' | 'non_deductible' | 'money_movement';
+type CreditMode = 'money_movement' | 'note' | 'credit_note' | 'stripe_payout' | 'refund' | 'partial_refund' | 'net_settlement' | 'settlement_group';
 
 export default function ReconcileDrawer({ transaction: tx, transactions, invoices, groups, onSave, onGroupSave, onClose }: Props) {
   const isCredit  = tx.direction === 'credit';
+  /** Counterparty is one of our own accounts (savings) — pre-select "Money movement" */
+  const ownAccount = ownAccountReason(tx);
+  const [moneyNote, setMoneyNote] = useState(tx.state === 'money_movement' ? (tx.ignoreNote ?? '') : '');
   const suggestion = useMemo(
     () => (!isCredit ? findSuggestion(tx, invoices, learnCounterparties(transactions, invoices)) : null),
     [tx, transactions, invoices, isCredit],
@@ -48,6 +52,7 @@ export default function ReconcileDrawer({ transaction: tx, transactions, invoice
   // ── Debit state ───────────────────────────────────────────────────────────
   const initialDebitMode: DebitMode =
     tx.state === 'recurring_cost' ? 'recurring_cost' :
+    tx.state === 'money_movement' || (ownAccount && tx.state === 'unmatched') ? 'money_movement' :
     tx.state === 'ignored'        ? 'ignore' :
     tx.state === 'non_deductible' ? 'non_deductible' : 'match';
   const [debitMode, setDebitMode]              = useState<DebitMode>(initialDebitMode);
@@ -90,12 +95,14 @@ export default function ReconcileDrawer({ transaction: tx, transactions, invoice
   const isStripePayout = isOpenStripeCredit(tx);
 
   const initialCreditMode: CreditMode =
+    tx.state === 'money_movement'   ? 'money_movement' :
     linkedCreditNoteId              ? 'credit_note' :
     isStripePayout                  ? 'stripe_payout' :
     tx.state === 'refund'          ? 'refund' :
     tx.state === 'partial_refund'  ? 'partial_refund' :
     tx.state === 'net_settlement'  ? 'net_settlement' :
-    tx.state === 'grouped'         ? 'settlement_group' : 'note';
+    tx.state === 'grouped'         ? 'settlement_group' :
+    ownAccount && tx.state === 'revenue' ? 'money_movement' : 'note';
 
   const [creditMode, setCreditMode]            = useState<CreditMode>(initialCreditMode);
   const [revenueNote, setRevenueNote]          = useState(tx.ignoreNote ?? '');
@@ -229,7 +236,9 @@ export default function ReconcileDrawer({ transaction: tx, transactions, invoice
       }
 
       let body: object;
-      if (isCredit) {
+      if ((isCredit ? creditMode : debitMode) === 'money_movement') {
+        body = { action: 'money_movement', note: moneyNote || undefined };
+      } else if (isCredit) {
         if (creditMode === 'note') {
           body = { action: 'note', note: revenueNote };
         } else if (creditMode === 'credit_note') {
@@ -307,6 +316,28 @@ export default function ReconcileDrawer({ transaction: tx, transactions, invoice
 
   const amountLabel = tx.direction === 'debit' ? '−' : '+';
 
+  const moneyMovementPanel = (
+    <div className="space-y-4">
+      <p className="text-xs text-gray-500">
+        Transfer between the company&apos;s own accounts (e.g. to or from the savings account).
+        Moves liquidity only — no revenue, cost or VAT, so it stays out of every statement.
+      </p>
+      {ownAccount && (
+        <p className="text-xs text-slate-700 bg-slate-100 rounded-lg px-3 py-2">Recognised: {ownAccount}</p>
+      )}
+      <div>
+        <label className="block text-xs font-medium text-gray-600 mb-1.5">Note (optional)</label>
+        <input
+          type="text"
+          value={moneyNote}
+          onChange={(e) => setMoneyNote(e.target.value)}
+          placeholder={isCredit ? 'e.g. withdrawal from savings' : 'e.g. spare liquidity to savings'}
+          className="w-full border border-gray-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-1 focus:ring-indigo-400"
+        />
+      </div>
+    </div>
+  );
+
   const tabClass = (active: boolean) =>
     `flex-1 py-2.5 text-xs font-medium transition-colors ${
       active ? 'text-indigo-600 border-b-2 border-indigo-600' : 'text-gray-500 hover:text-gray-700'
@@ -341,9 +372,9 @@ export default function ReconcileDrawer({ transaction: tx, transactions, invoice
                   {amountLabel}{tx.originalAmount.toLocaleString('cs-CZ', { style: 'currency', currency: tx.originalCurrency, maximumFractionDigits: 2 })}
                 </p>
               )}
-              <p className="text-xs text-gray-400">{formatDate(tx.date)}</p>
+              <p className="text-xs text-gray-400">{formatMonthDate(tx.date)}</p>
               {tx.valueDate && tx.valueDate !== tx.date && (
-                <p className="text-xs text-gray-400">value {formatDate(tx.valueDate)}</p>
+                <p className="text-xs text-gray-400">value {formatMonthDate(tx.valueDate)}</p>
               )}
             </div>
           </div>
@@ -359,6 +390,9 @@ export default function ReconcileDrawer({ transaction: tx, transactions, invoice
               <Detail label="Reconciled at" value={new Date(tx.reconciledAt).toLocaleString('cs-CZ')} />
             )}
             {(tx.state === 'reconciled' || tx.state === 'grouped') && (
+              <Detail label="Auto-matched" value={tx.autoMatchReason} />
+            )}
+            {tx.state === 'money_movement' && (
               <Detail label="Auto-matched" value={tx.autoMatchReason} />
             )}
             {(tx.state === 'ignored' || tx.state === 'non_deductible' || tx.state === 'recurring_cost') && tx.ignoredAt && (
@@ -386,6 +420,7 @@ export default function ReconcileDrawer({ transaction: tx, transactions, invoice
                 <button onClick={() => setCreditMode('net_settlement')}    className={tabClass(creditMode === 'net_settlement')}>Net settlement</button>
                 <button onClick={() => setCreditMode('refund')}            className={tabClass(creditMode === 'refund')}>Refund</button>
                 <button onClick={() => setCreditMode('partial_refund')}    className={tabClass(creditMode === 'partial_refund')}>Partial</button>
+                <button onClick={() => setCreditMode('money_movement')}    className={tabClass(creditMode === 'money_movement')} title="Transfer between own accounts">Money movement</button>
               </div>
 
               <div className="px-5 py-4 space-y-4">
@@ -580,7 +615,7 @@ export default function ReconcileDrawer({ transaction: tx, transactions, invoice
                             <div className="min-w-0 flex-1">
                               <p className="text-sm font-medium text-gray-800 truncate">{inv.supplierName}</p>
                               <p className="text-xs text-gray-500">
-                                {inv.invoiceNumber} · {formatDate(inv.duzpDate ?? inv.invoiceDate)}
+                                {inv.invoiceNumber} · {formatMonthDate(inv.duzpDate ?? inv.invoiceDate)}
                                 {inv.originalInvoiceNumber ? ` · for #${inv.originalInvoiceNumber}` : ''}
                               </p>
                             </div>
@@ -593,6 +628,8 @@ export default function ReconcileDrawer({ transaction: tx, transactions, invoice
                     </div>
                   </>
                 )}
+
+                {creditMode === 'money_movement' && moneyMovementPanel}
 
                 {creditMode === 'note' && (
                   <>
@@ -640,7 +677,7 @@ export default function ReconcileDrawer({ transaction: tx, transactions, invoice
                             className="mt-0.5 text-teal-600 flex-shrink-0" />
                           <div className="min-w-0 flex-1">
                             <p className="text-sm font-medium text-gray-800 truncate">{t.counterpartyName ?? '—'}</p>
-                            <p className="text-xs text-gray-500">{formatDate(t.date)}{t.variableSymbol ? ` · VS ${t.variableSymbol}` : ''}</p>
+                            <p className="text-xs text-gray-500">{formatMonthDate(t.date)}{t.variableSymbol ? ` · VS ${t.variableSymbol}` : ''}</p>
                           </div>
                           <p className="text-sm font-medium text-gray-800 whitespace-nowrap flex-shrink-0">−{formatAmount(t.amount)}</p>
                         </label>
@@ -665,6 +702,7 @@ export default function ReconcileDrawer({ transaction: tx, transactions, invoice
                 <button onClick={() => setDebitMode('recurring_cost')} className={tabClass(debitMode === 'recurring_cost')}>Recurring cost</button>
                 <button onClick={() => setDebitMode('ignore')}         className={tabClass(debitMode === 'ignore')}>Not an invoice</button>
                 <button onClick={() => setDebitMode('non_deductible')} className={tabClass(debitMode === 'non_deductible')}>Non-deductible</button>
+                <button onClick={() => setDebitMode('money_movement')} className={tabClass(debitMode === 'money_movement')} title="Transfer between own accounts">Money movement</button>
               </div>
 
               <div className="px-5 py-4">
@@ -683,7 +721,7 @@ export default function ReconcileDrawer({ transaction: tx, transactions, invoice
                             className="mt-0.5 text-indigo-600" />
                           <div>
                             <p className="text-sm font-medium text-gray-800">{suggestion.supplierName}</p>
-                            <p className="text-xs text-gray-500">{suggestion.invoiceNumber} · {formatDate(suggestion.invoiceDate)}</p>
+                            <p className="text-xs text-gray-500">{suggestion.invoiceNumber} · {formatMonthDate(suggestion.invoiceDate)}</p>
                             <p className="text-sm font-semibold text-gray-800 mt-0.5">{formatAmount(suggestion.amountCZK, suggestion.invoiceCurrency)}</p>
                           </div>
                         </label>
@@ -706,7 +744,7 @@ export default function ReconcileDrawer({ transaction: tx, transactions, invoice
                               className="mt-0.5 text-indigo-600 flex-shrink-0" />
                             <div className="min-w-0 flex-1">
                               <p className="text-sm font-medium text-gray-800 truncate">{inv.supplierName}</p>
-                              <p className="text-xs text-gray-500">{inv.invoiceNumber} · {formatDate(inv.invoiceDate)}</p>
+                              <p className="text-xs text-gray-500">{inv.invoiceNumber} · {formatMonthDate(inv.invoiceDate)}</p>
                             </div>
                             <p className="text-sm font-medium text-gray-800 whitespace-nowrap flex-shrink-0">{formatAmount(inv.amountCZK, inv.invoiceCurrency)}</p>
                           </label>
@@ -783,6 +821,8 @@ export default function ReconcileDrawer({ transaction: tx, transactions, invoice
                   </div>
                 )}
 
+                {debitMode === 'money_movement' && moneyMovementPanel}
+
                 {debitMode === 'ignore' && (
                   <div className="space-y-4">
                     <div>
@@ -822,7 +862,7 @@ export default function ReconcileDrawer({ transaction: tx, transactions, invoice
         {/* Footer */}
         <div className="px-5 py-4 border-t border-gray-100 flex items-center justify-between flex-shrink-0">
           <div>
-            {(tx.state === 'reconciled' || tx.state === 'recurring_cost' || tx.state === 'ignored' || tx.state === 'non_deductible' || tx.state === 'refund' || tx.state === 'partial_refund' || tx.state === 'net_settlement' || tx.state === 'grouped') && (
+            {(tx.state === 'reconciled' || tx.state === 'recurring_cost' || tx.state === 'ignored' || tx.state === 'money_movement' || tx.state === 'non_deductible' || tx.state === 'refund' || tx.state === 'partial_refund' || tx.state === 'net_settlement' || tx.state === 'grouped') && (
               <button onClick={handleUnmatch} disabled={saving} className="text-xs text-gray-400 hover:text-red-500">
                 {tx.state === 'grouped' ? 'Remove from group' : `Reset to ${isCredit ? 'revenue' : 'unmatched'}`}
               </button>

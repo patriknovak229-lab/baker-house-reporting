@@ -1,7 +1,7 @@
 'use client';
 import { useState, useMemo } from 'react';
 import type { BankTransaction } from '@/types/bankTransaction';
-import { formatCurrency, formatDate } from '@/utils/formatters';
+import { formatCurrency, formatMonthDate } from '@/utils/formatters';
 
 interface Props {
   transactions: BankTransaction[];
@@ -23,7 +23,7 @@ export default function DirectPaymentModal({ transactions, onBook, onClose }: Pr
     const q = search.toLowerCase();
     return transactions
       .filter((t) => t.direction === 'credit' && t.state === 'revenue' && !t.revenueInvoiceId)
-      .filter((t) => !q || (t.counterpartyName ?? '').toLowerCase().includes(q) || formatDate(t.date).includes(search) || String(t.amount).includes(search))
+      .filter((t) => !q || (t.counterpartyName ?? '').toLowerCase().includes(q) || formatMonthDate(t.date).includes(search) || String(t.amount).includes(search))
       .sort((a, b) => b.date.localeCompare(a.date));
   }, [transactions, search]);
 
@@ -61,7 +61,7 @@ export default function DirectPaymentModal({ transactions, onBook, onClose }: Pr
                 <div key={tx.id} className="flex items-center gap-2 border border-gray-100 rounded-lg px-3 py-2.5">
                   <div className="min-w-0 flex-1">
                     <p className="text-sm text-gray-800 truncate">{tx.counterpartyName ?? '—'}</p>
-                    <p className="text-xs text-gray-400">{formatDate(tx.date)}</p>
+                    <p className="text-xs text-gray-400">{formatMonthDate(tx.date)}</p>
                   </div>
                   <p className="text-sm font-semibold text-green-700 whitespace-nowrap">+{formatCurrency(tx.amount)}</p>
                   <button

@@ -8,6 +8,7 @@ import { findAutoMatches, learnCounterparties } from '@/utils/bankInvoiceMatch';
 import { findCreditNoteRefunds, findIssuedInvoiceMatches, findSettlementPayouts } from '@/utils/bankCreditMatch';
 import { applyStripeSettlement, isOpenStripeCredit } from '@/utils/stripeSettlement';
 import { loadWebBookings, planStripeCredit, stripeClient } from '@/utils/stripePayouts';
+import { findMoneyMovements, moneyMovementPatch } from '@/utils/ownAccountMovement';
 
 export const maxDuration = 60;
 
@@ -22,6 +23,8 @@ export const maxDuration = 60;
  *      the payout's contents tie to the bank exactly and nothing needs review;
  *      otherwise left for the drawer's "Stripe payout" preview. Only unlinked
  *      Stripe credits — payouts already tagged by hand (closed months) stay as they are
+ *   0. transfers between own accounts (savings) → money movement — runs first so no
+ *      other lane can mistake a savings withdrawal for revenue
  * Every link records autoMatchReason so it can be reviewed / undone.
  */
 export async function POST() {
@@ -38,6 +41,10 @@ export async function POST() {
     const i = txIdx.get(id)!;
     transactions[i] = { ...transactions[i], ...patch };
   };
+
+  // 0. Own-account transfers (operating ⇄ savings) → money movement
+  const movements = findMoneyMovements(transactions);
+  for (const { tx, reason } of movements) patchTx(tx.id, moneyMovementPatch(now, reason));
 
   // 1. Supplier invoices
   const memory = learnCounterparties(transactions, invoices);
@@ -97,7 +104,7 @@ export async function POST() {
   }
 
   const payoutsLinked = payoutMatches.reduce((s, m) => s + m.payouts.length, 0);
-  if (invoiceMatches.length + payoutsLinked + issuedMatches.length + refundMatches.length + stripeBooked > 0) {
+  if (movements.length + invoiceMatches.length + payoutsLinked + issuedMatches.length + refundMatches.length + stripeBooked > 0) {
     await Promise.all([
       writeAllBankTransactions(transactions),
       invoiceMatches.length + refundMatches.length + stripeBooked > 0 ? writeAllSupplierInvoices(invoices) : null,
@@ -114,9 +121,10 @@ export async function POST() {
     refunds: refundMatches.length,
     stripe: stripeBooked,
     stripeToReview,
+    movements: movements.length,
     /** Every link made, across all lanes — the banner trusts this, so a page loaded
      *  before a new lane shipped never reports "no matches" when there were some */
-    total: invoiceMatches.length + payoutsLinked + issuedMatches.length + refundMatches.length + stripeBooked,
+    total: movements.length + invoiceMatches.length + payoutsLinked + issuedMatches.length + refundMatches.length + stripeBooked,
     transactions,
   });
 }

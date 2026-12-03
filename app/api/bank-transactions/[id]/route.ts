@@ -6,6 +6,7 @@ import { buildRuleFromTx } from '@/types/bankCostWhitelist';
 import { readAllSupplierInvoices, writeAllSupplierInvoices } from '@/utils/supplierInvoicesStore';
 import { readAllBankTransactions, writeAllBankTransactions } from '@/utils/bankTransactionsStore';
 import { readAllBankCostWhitelist, writeAllBankCostWhitelist } from '@/utils/bankCostWhitelistStore';
+import { moneyMovementPatch } from '@/utils/ownAccountMovement';
 
 type ReconcileBody      = { action: 'reconcile'; invoiceId?: string; invoiceIds?: string[] };
 type IgnoreBody         = { action: 'ignore'; ignoreCategory: IgnoreCategoryId; ignoreNote?: string };
@@ -17,7 +18,8 @@ type NonDeductibleBody  = { action: 'non_deductible'; ignoreNote?: string };
 type NetSettlementBody  = { action: 'net_settlement'; deductedInvoiceIds: string[]; grossAmount?: number };
 type DismissSuggestBody = { action: 'dismiss_suggestion' };
 type CreditNoteBody     = { action: 'credit_note'; invoiceId: string };
-type PutBody = ReconcileBody | IgnoreBody | RecurringCostBody | UnmatchBody | NoteBody | RefundBody | NonDeductibleBody | NetSettlementBody | DismissSuggestBody | CreditNoteBody;
+type MoneyMovementBody  = { action: 'money_movement'; note?: string };
+type PutBody = ReconcileBody | IgnoreBody | RecurringCostBody | UnmatchBody | NoteBody | RefundBody | NonDeductibleBody | NetSettlementBody | DismissSuggestBody | CreditNoteBody | MoneyMovementBody;
 
 /** All supplier invoices linked to a debit — supports the legacy single `invoiceId`
  *  and the multi-invoice `invoiceIds` (split-delivery) shapes. */
@@ -109,6 +111,15 @@ export async function PUT(
     tx.costCategory = undefined;
     tx.costNote = undefined;
     tx.ignoredAt = now;
+
+  } else if (body.action === 'money_movement') {
+    // Transfer between own accounts (operating ⇄ savings) — no P&L/VAT impact.
+    // Only from an open row: links to invoices/settlements/refunds are undone via Unmatch first.
+    if (tx.revenueInvoiceId || tx.settlementGroupId || tx.linkedTransactionId || (tx.deductedInvoiceIds?.length ?? 0) > 0) {
+      return NextResponse.json({ error: 'Unmatch this transaction first' }, { status: 409 });
+    }
+    resetInvoicesToPending(linkedInvoiceIds(tx), invoices);
+    Object.assign(tx, moneyMovementPatch(now, undefined, body.note), { invoiceId: undefined, invoiceIds: undefined });
 
   } else if (body.action === 'recurring_cost') {
     // Un-link any previously matched invoice(s)

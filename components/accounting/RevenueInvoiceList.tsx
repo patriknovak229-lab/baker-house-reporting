@@ -2,7 +2,7 @@
 import { useMemo, useState } from 'react';
 import type { RevenueInvoice, RevenueInvoiceCategory } from '@/types/revenueInvoice';
 import type { BankTransaction } from '@/types/bankTransaction';
-import { formatCurrency, formatDate } from '@/utils/formatters';
+import { formatCurrency, formatMonthDate } from '@/utils/formatters';
 
 interface Props {
   invoices: RevenueInvoice[];
@@ -117,7 +117,7 @@ export default function RevenueInvoiceList({ invoices, transactions, onSelect, o
                     onClick={() => onSelect(inv)}
                     className="cursor-pointer hover:bg-gray-50 transition-colors"
                   >
-                    <td className="px-4 py-3 text-gray-600 whitespace-nowrap">{formatDate(inv.dueDate ?? inv.invoiceDate)}</td>
+                    <td className="px-4 py-3 text-gray-600 whitespace-nowrap">{formatMonthDate(inv.dueDate ?? inv.invoiceDate)}</td>
                     <td className="px-4 py-3 text-gray-700 hidden sm:table-cell font-mono text-xs">{inv.invoiceNumber}</td>
                     <td className="px-4 py-3 max-w-[180px]">
                       <p className="text-gray-800 truncate">{clientLabel}</p>
@@ -136,7 +136,7 @@ export default function RevenueInvoiceList({ invoices, transactions, onSelect, o
                     <td className="px-4 py-3 hidden lg:table-cell">
                       {linkedTx ? (
                         <span className="text-xs text-green-700">
-                          {formatDate(linkedTx.date)} · +{formatCurrency(linkedTx.amount)}
+                          {formatMonthDate(linkedTx.date)} · +{formatCurrency(linkedTx.amount)}
                         </span>
                       ) : (
                         <span className="text-gray-300 text-xs">—</span>

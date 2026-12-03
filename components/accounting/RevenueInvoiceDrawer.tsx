@@ -3,7 +3,7 @@ import { useState, useRef } from 'react';
 import type { RevenueInvoice, RevenueInvoiceCategory } from '@/types/revenueInvoice';
 import type { BankTransaction } from '@/types/bankTransaction';
 import type { ExtractedRevenueData } from '@/app/api/revenue-invoices/extract/route';
-import { formatCurrency, formatDate } from '@/utils/formatters';
+import { formatCurrency, formatMonthDate } from '@/utils/formatters';
 
 interface Props {
   /** null = add manual mode */
@@ -77,7 +77,7 @@ export default function RevenueInvoiceDrawer({ invoice, transactions, onClose, o
   const filteredCandidates = txSearch.trim()
     ? creditCandidates.filter((t) =>
         (t.counterpartyName ?? '').toLowerCase().includes(txSearch.toLowerCase()) ||
-        formatDate(t.date).includes(txSearch) ||
+        formatMonthDate(t.date).includes(txSearch) ||
         formatCurrency(t.amount).includes(txSearch),
       )
     : creditCandidates;
@@ -482,12 +482,12 @@ export default function RevenueInvoiceDrawer({ invoice, transactions, onClose, o
                   </div>
                   <div>
                     <p className="text-xs text-gray-400">Invoice date</p>
-                    <p className="text-gray-700">{formatDate(invoice.invoiceDate)}</p>
+                    <p className="text-gray-700">{formatMonthDate(invoice.invoiceDate)}</p>
                   </div>
                   {invoice.dueDate && invoice.dueDate !== invoice.invoiceDate && (
                     <div>
                       <p className="text-xs text-gray-400">Due date</p>
-                      <p className="text-gray-700">{formatDate(invoice.dueDate)}</p>
+                      <p className="text-gray-700">{formatMonthDate(invoice.dueDate)}</p>
                     </div>
                   )}
                   <div>
@@ -563,7 +563,7 @@ export default function RevenueInvoiceDrawer({ invoice, transactions, onClose, o
                           {linkedTx.counterpartyName ?? '—'}
                         </p>
                         <p className="text-xs text-green-600">
-                          {formatDate(linkedTx.date)} · +{formatCurrency(linkedTx.amount)}
+                          {formatMonthDate(linkedTx.date)} · +{formatCurrency(linkedTx.amount)}
                         </p>
                       </div>
                       <button
@@ -600,7 +600,7 @@ export default function RevenueInvoiceDrawer({ invoice, transactions, onClose, o
                           >
                             <div>
                               <p className="text-gray-800 font-medium">{tx.counterpartyName ?? '—'}</p>
-                              <p className="text-xs text-gray-400">{formatDate(tx.date)}</p>
+                              <p className="text-xs text-gray-400">{formatMonthDate(tx.date)}</p>
                             </div>
                             <p className="text-green-600 font-medium">+{formatCurrency(tx.amount)}</p>
                           </button>

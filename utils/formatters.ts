@@ -1,4 +1,15 @@
 /** Format ISO date string as DD/MM/YYYY */
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+/** 'YYYY-MM-DD' → 'Oct-09-2026' (unambiguous month name) — the Accounting tabs' format.
+ *  Anything else passes through. */
+export function formatMonthDate(iso: string | undefined | null): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso ?? '');
+  if (!m) return iso ?? '';
+  const month = MONTHS[Number(m[2]) - 1];
+  return month ? `${month}-${m[3]}-${m[1]}` : iso!;
+}
+
 export function formatDate(iso: string): string {
   const [year, month, day] = iso.split("-");
   return `${day}/${month}/${year}`;

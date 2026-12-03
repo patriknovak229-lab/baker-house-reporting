@@ -220,6 +220,8 @@ export async function POST(req: NextRequest) {
       ledgerAccount = REVENUE_ACCOUNT;
     } else if (tx.state === 'refund' || tx.state === 'partial_refund') {
       category = 'refund';
+    } else if (tx.state === 'money_movement') {
+      category = 'money_movement';
     } else if (tx.state === 'ignored') {
       category = tx.ignoreCategory ?? 'transfer';
     } else if (tx.state === 'non_deductible') {

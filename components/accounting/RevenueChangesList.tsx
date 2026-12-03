@@ -2,7 +2,7 @@
 import { useState } from 'react';
 import type { RevenueChangeView } from '@/types/revenueLedger';
 import type { FieldChange } from '@/utils/revenueLedgerSync';
-import { formatCurrencyExact, formatDate } from '@/utils/formatters';
+import { formatCurrencyExact, formatMonthDate } from '@/utils/formatters';
 
 /**
  * Pending revenue changes that would move a CLOSED month — the review list
@@ -130,13 +130,13 @@ export default function RevenueChangesList({
             <div className="flex flex-wrap items-center gap-2">
               <span className="font-semibold text-gray-900">{c.reservationNumber}</span>
               <span className="text-xs text-gray-500">
-                {c.channel} · {c.room} · {formatDate(c.checkInDate)} → {formatDate(c.checkOutDate)}
+                {c.channel} · {c.room} · {formatMonthDate(c.checkInDate)} → {formatMonthDate(c.checkOutDate)}
               </span>
               <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-800">
                 {SOURCE_LABEL[c.source] ?? c.source}
               </span>
             </div>
-            <span className="text-xs text-gray-400">detected {formatDate(c.detectedAt.slice(0, 10))}</span>
+            <span className="text-xs text-gray-400">detected {formatMonthDate(c.detectedAt.slice(0, 10))}</span>
           </div>
 
           <ul className="mt-2 space-y-0.5 text-xs">

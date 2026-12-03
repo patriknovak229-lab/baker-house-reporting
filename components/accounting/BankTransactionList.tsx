@@ -4,7 +4,7 @@ import type { BankTransaction } from '@/types/bankTransaction';
 import { IGNORE_CATEGORIES, RECURRING_COST_CATEGORIES } from '@/types/bankTransaction';
 import type { SupplierInvoice } from '@/types/supplierInvoice';
 import type { SettlementGroup } from '@/types/settlementGroup';
-import { formatCurrency, formatDate } from '@/utils/formatters';
+import { formatCurrency, formatMonthDate } from '@/utils/formatters';
 import { type BankStatusKey, type PayeeTag, displayStatus } from '@/utils/bankListStatus';
 
 type SortCol = 'date' | 'counterparty' | 'amount';
@@ -38,6 +38,7 @@ const STATE_BADGE: Record<BankStatusKey, { label: string; className: string }> =
   partial_refund: { label: 'Part. refund',   className: 'bg-teal-50 text-teal-600'       },
   net_settlement: { label: 'Net settlement', className: 'bg-cyan-100 text-cyan-700'      },
   grouped:        { label: 'Settlement',     className: 'bg-violet-100 text-violet-700'  },
+  money_movement: { label: 'Money movement', className: 'bg-slate-200 text-slate-700'    },
 };
 
 function getRevenueBadgeInfo(tx: { state: string; revenueInvoiceId?: string }): { label: string; className: string } | null {
@@ -239,7 +240,7 @@ export default function BankTransactionList({
                 <td className={`px-4 py-3 text-gray-600 whitespace-nowrap ${inGroup ? 'pl-10' : ''} ${
                   candidate ? 'shadow-[inset_3px_0_0_var(--color-fuchsia-400)]' : ''
                 }`}>
-                  {formatDate(tx.date)}
+                  {formatMonthDate(tx.date)}
                 </td>
                 <td className="px-4 py-3 max-w-[240px]">
                   {/* When the bank gives no counterparty name (standing orders, transfers),
@@ -318,7 +319,7 @@ export default function BankTransactionList({
                   ) : candidate ? (
                     // Not auto-matched, but a candidate invoice exists — opening the row pre-selects it
                     <span className="inline-flex items-center gap-1 max-w-full rounded-md border border-dashed border-fuchsia-300 bg-fuchsia-50 pl-2 pr-1 py-0.5 text-xs text-fuchsia-800"
-                      title={`Candidate invoice — open the row to confirm the match\n${candidate.supplierName} · ${candidate.invoiceNumber} · ${formatDate(candidate.invoiceDate)}`}>
+                      title={`Candidate invoice — open the row to confirm the match\n${candidate.supplierName} · ${candidate.invoiceNumber} · ${formatMonthDate(candidate.invoiceDate)}`}>
                       <span aria-hidden>✦</span>
                       <span className="truncate">
                         <span className="font-medium">{candidate.invoiceNumber}</span> · {candidate.supplierName}

@@ -3,7 +3,7 @@ import { useState, useMemo } from 'react';
 import type { SettlementGroup } from '@/types/settlementGroup';
 import type { BankTransaction } from '@/types/bankTransaction';
 import type { SupplierInvoice } from '@/types/supplierInvoice';
-import { formatCurrency, formatDate } from '@/utils/formatters';
+import { formatCurrency, formatMonthDate } from '@/utils/formatters';
 
 interface Props {
   group: SettlementGroup;
@@ -183,7 +183,7 @@ export default function SettlementGroupDrawer({
                 <div key={tx.id} className="flex items-center gap-2 border border-gray-100 rounded-lg px-3 py-2">
                   <div className="min-w-0 flex-1">
                     <p className="text-sm text-gray-800 truncate">{tx.counterpartyName ?? '—'}</p>
-                    <p className="text-xs text-gray-400">{formatDate(tx.date)}</p>
+                    <p className="text-xs text-gray-400">{formatMonthDate(tx.date)}</p>
                   </div>
                   <p className="text-sm font-semibold text-green-700 whitespace-nowrap">+{formatCurrency(tx.amount)}</p>
                   <button
