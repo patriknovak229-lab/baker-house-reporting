@@ -35,6 +35,8 @@ interface Props {
   /** Why the Drive upload before saving failed (the invoice is still saved) */
   onDriveError?: (message: string) => void;
   queueRemaining?: number;
+  /** Which import-batch item this is (shown in the header) */
+  batchPosition?: { current: number; total: number };
 }
 
 function Field({ label, children, hint }: { label: string; children: React.ReactNode; hint?: string }) {
@@ -135,6 +137,7 @@ export default function InvoiceReviewDrawer({
   onDismissSource,
   onDriveError,
   queueRemaining = 0,
+  batchPosition,
 }: Props) {
   const { categories } = useCategories();
 
@@ -403,7 +406,12 @@ export default function InvoiceReviewDrawer({
             <h2 className="text-base font-semibold text-gray-800">
               {isEdit ? 'Edit Invoice' : 'Review & Save Invoice'}
             </h2>
-            {queueRemaining > 0 && (
+            {batchPosition ? (
+              <p className="text-xs text-indigo-500 mt-0.5">
+                Invoice {batchPosition.current} of {batchPosition.total}
+                {queueRemaining > 0 ? ` · ${queueRemaining} more waiting` : ' · last one'}
+              </p>
+            ) : queueRemaining > 0 && (
               <p className="text-xs text-indigo-500 mt-0.5">{queueRemaining} more waiting in queue</p>
             )}
           </div>

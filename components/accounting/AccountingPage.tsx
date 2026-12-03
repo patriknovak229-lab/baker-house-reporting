@@ -54,6 +54,8 @@ interface DrawerState {
   autoSaveBlockers?: string[];
   /** Gmail scan item behind this document — its outcome is recorded on save / dismiss */
   gmail?: ImportQueueItem['gmail'];
+  /** Opened by the import queue — closing it finishes that batch item */
+  fromQueue?: boolean;
 }
 
 interface GmailStatus {
@@ -180,6 +182,47 @@ function SkippedDuplicatesBanner({ entries, onDismiss, title }: {
         </div>
       </div>
       <button onClick={onDismiss} className="text-gray-400 hover:text-gray-600 flex-shrink-0">×</button>
+    </div>
+  );
+}
+
+interface BatchProgress {
+  total: number;
+  done: number;
+  /** "Stop after current file" was used — the rest were not started */
+  stopped?: boolean;
+}
+
+/** Import batch progress: running bar, then Completed / Stopped until dismissed */
+function BatchProgressBanner({ progress, onDismiss }: { progress: BatchProgress | null; onDismiss: () => void }) {
+  if (!progress || progress.total === 0) return null;
+  const { total, done, stopped } = progress;
+  const finished = done >= total;
+  const pct = Math.round((Math.min(done, total) / total) * 100);
+  const tone = stopped ? 'amber' : finished ? 'green' : 'indigo';
+  const box = {
+    indigo: 'bg-indigo-50 border-indigo-200 text-indigo-800',
+    green: 'bg-green-50 border-green-200 text-green-800',
+    amber: 'bg-amber-50 border-amber-200 text-amber-800',
+  }[tone];
+  const bar = { indigo: 'bg-indigo-500', green: 'bg-green-500', amber: 'bg-amber-500' }[tone];
+  return (
+    <div className={`border rounded-xl px-4 py-3 ${box}`}>
+      <div className="flex items-center justify-between gap-3">
+        <p className="text-sm font-medium">
+          {stopped
+            ? `Stopped — ${done} of ${total} invoice${total !== 1 ? 's' : ''} processed, the rest were not started`
+            : finished
+              ? `✓ Completed — ${total} of ${total} invoice${total !== 1 ? 's' : ''} processed`
+              : `Processing invoices — ${done} of ${total} done`}
+        </p>
+        {(finished || stopped) && (
+          <button onClick={onDismiss} className="opacity-60 hover:opacity-100 flex-shrink-0">×</button>
+        )}
+      </div>
+      <div className="mt-2 h-1.5 rounded-full bg-white/70 overflow-hidden">
+        <div className={`h-full rounded-full transition-all ${bar}`} style={{ width: `${pct}%` }} />
+      </div>
     </div>
   );
 }
@@ -328,6 +371,8 @@ export default function AccountingPage() {
   const [skippedDupes, setSkippedDupes] = useState<Array<{ supplierName: string; invoiceNumber: string }>>([]);
   /** Booking.com / Airbnb / Stripe-fee documents dropped during import — their cost comes from a settlement */
   const [skippedOta, setSkippedOta] = useState<Array<{ supplierName: string; invoiceNumber: string }>>([]);
+  /** Import batch: how many items are finished out of how many */
+  const [batchProgress, setBatchProgress] = useState<BatchProgress | null>(null);
   /** Gmail PDFs the queue could not download (offered again on the next scan) */
   const [failedDownloads, setFailedDownloads] = useState<Array<{ supplierName: string; invoiceNumber: string }>>([]);
   const [whitelistNotice, setWhitelistNotice] = useState<string | null>(null);
@@ -466,7 +511,7 @@ export default function AccountingPage() {
     icloudFileName?: string,
     driveSourceFileId?: string,
     gmail?: QueueItem['gmail'],
-  ): Promise<void> {
+  ): Promise<'saved' | 'review' | 'failed'> {
     // Drive upload first
     let driveFileId: string | undefined;
     let driveFileName: string | undefined;
@@ -538,8 +583,9 @@ export default function AccountingPage() {
         driveSourceFileId,
         duplicateOf: data.existing,
         gmail,
+        fromQueue: true,
       });
-      return;
+      return 'review';
     }
 
     if (res.ok) {
@@ -555,9 +601,22 @@ export default function AccountingPage() {
       if (!saved.driveUrl) setDriveFailures((n) => n + 1);
       // Tidy the scan folder: move the imported receipt into _processed/<year>
       archiveIcloudFile(saved.icloudFileName, saved.invoiceDate);
+      return 'saved';
     }
+    return 'failed';
   }
 
+  /** One batch item is finished (saved, skipped, or closed in the drawer) */
+  function finishBatchItem() {
+    setBatchProgress((p) => (p ? { ...p, done: Math.min(p.total, p.done + 1) } : p));
+  }
+
+  /**
+   * Work through the import queue one item at a time. Every path either hands
+   * off to the next item (which keeps the overlay on) or ends in the review
+   * drawer / the end of the queue (which turns it off) — never both, so the
+   * overlay no longer switches itself off between items.
+   */
   async function processNextInQueue(remaining: QueueItem[]) {
     if (remaining.length === 0) { setExtracting(false); setQueueRunning(false); return; }
     // Abort requested: clear queue and stop
@@ -566,6 +625,7 @@ export default function AccountingPage() {
       setQueueRunning(false);
       setQueue([]);
       setExtracting(false);
+      setBatchProgress((p) => (p ? { ...p, stopped: true } : p));
       return;
     }
     const [next, ...rest] = remaining;
@@ -584,7 +644,7 @@ export default function AccountingPage() {
       }
     }
     if (!file) {
-      setExtracting(false);
+      finishBatchItem();
       processNextInQueue(rest);
       return;
     }
@@ -605,7 +665,7 @@ export default function AccountingPage() {
         // Booking.com / Airbnb commission and Stripe fees are booked from settlements — never import their invoices
         if (settlementSkipReason(extracted.supplierName, extracted.supplierICO)) {
           skipSettlementDocument(extracted, next.driveSourceFileId, next.gmail);
-          setExtracting(false);
+          finishBatchItem();
           processNextInQueue(rest);
           return;
         }
@@ -617,7 +677,7 @@ export default function AccountingPage() {
             invoiceNumber: extracted.invoiceNumber ?? dup.invoiceNumber,
           }]);
           recordGmail(next.gmail, 'duplicate', dup.id);
-          setExtracting(false);
+          finishBatchItem();
           processNextInQueue(rest);
           return;
         }
@@ -625,20 +685,25 @@ export default function AccountingPage() {
         const matched = matchWhitelist(extracted.supplierName, extracted.supplierICO, whitelistRef.current);
         const blockers = matched ? autoSaveBlockers(extracted, originalFor(extracted, invoicesRef.current)) : [];
         if (matched && blockers.length === 0) {
-          setExtracting(false);
-          await autoSaveInvoice(extracted, matched, compressed, source.gmailMessageId, source.sourceType, source.icloudFileName, source.driveSourceFileId, source.gmail);
-          // Continue with next item
+          const outcome = await autoSaveInvoice(extracted, matched, compressed, source.gmailMessageId, source.sourceType, source.icloudFileName, source.driveSourceFileId, source.gmail);
+          if (outcome === 'review') {
+            // Duplicate on save: the drawer is open and continues the queue when closed
+            setExtracting(false);
+            return;
+          }
+          finishBatchItem();
           processNextInQueue(rest);
           return;
         }
-        setDrawerState({ extracted, file: compressed, existing: null, ...source, autoSaveBlockers: matched ? blockers : undefined });
+        setExtracting(false);
+        setDrawerState({ extracted, file: compressed, existing: null, ...source, fromQueue: true, autoSaveBlockers: matched ? blockers : undefined });
       } else {
-        setDrawerState({ extracted: null, file: compressed, existing: null, ...source, extractionFailed: true });
+        setExtracting(false);
+        setDrawerState({ extracted: null, file: compressed, existing: null, ...source, fromQueue: true, extractionFailed: true });
       }
     } catch {
-      setDrawerState({ extracted: null, file, existing: null, ...source, extractionFailed: true });
-    } finally {
       setExtracting(false);
+      setDrawerState({ extracted: null, file, existing: null, ...source, fromQueue: true, extractionFailed: true });
     }
   }
 
@@ -670,6 +735,7 @@ export default function AccountingPage() {
     setSkippedDupes([]);
     setSkippedOta([]);
     setFailedDownloads([]);
+    setBatchProgress({ total: items.length, done: 0 });
     abortQueueRef.current = false;
     setQueueRunning(true);
     processNextInQueue(items);
@@ -745,6 +811,7 @@ export default function AccountingPage() {
     // Tidy the scan folder: move the imported receipt into _processed/<year>
     if (result.ok) archiveIcloudFile(inv.icloudFileName, inv.invoiceDate);
     if (result.ok) recordGmail(drawerState?.gmail, 'imported', inv.id);
+    if (drawerState?.fromQueue) finishBatchItem();
     setDrawerState(null);
     if (queue.length > 0) processNextInQueue(queue);
   }
@@ -774,6 +841,7 @@ export default function AccountingPage() {
         }
       }
     } catch { /* non-fatal */ }
+    if (drawerState?.fromQueue) finishBatchItem();
     setDrawerState(null);
     if (queue.length > 0) processNextInQueue(queue);
   }
@@ -903,6 +971,7 @@ export default function AccountingPage() {
   }
 
   function handleDrawerClose() {
+    if (drawerState?.fromQueue) finishBatchItem();
     setDrawerState(null);
     if (queue.length > 0) processNextInQueue(queue);
   }
@@ -1060,6 +1129,9 @@ export default function AccountingPage() {
 
       {/* Gmail connection banner */}
       <GmailConnectionBanner status={gmailStatus} onDisconnect={handleDisconnectGmail} />
+
+      {/* Import batch progress → Completed */}
+      <BatchProgressBanner progress={batchProgress} onDismiss={() => setBatchProgress(null)} />
 
       {/* Auto-saved notification */}
       <AutoSavedBanner entries={autoSavedEntries} onDismiss={() => setAutoSavedEntries([])} />
@@ -1323,8 +1395,19 @@ export default function AccountingPage() {
         <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/20">
           <div className="bg-white rounded-xl shadow-lg px-8 py-6 flex flex-col items-center gap-3">
             <div className="w-8 h-8 border-2 border-indigo-600 border-t-transparent rounded-full animate-spin" />
-            <p className="text-sm font-medium text-gray-700">Extracting with Claude…</p>
-            {queue.length > 0 && <p className="text-xs text-gray-400">{queue.length} more remaining</p>}
+            <p className="text-sm font-medium text-gray-700">
+              {batchProgress && batchProgress.total > 1
+                ? `Processing invoice ${Math.min(batchProgress.done + 1, batchProgress.total)} of ${batchProgress.total}…`
+                : 'Extracting with Claude…'}
+            </p>
+            {batchProgress && batchProgress.total > 1 && (
+              <div className="w-48 h-1.5 rounded-full bg-gray-100 overflow-hidden">
+                <div
+                  className="h-full rounded-full bg-indigo-500 transition-all"
+                  style={{ width: `${Math.round((batchProgress.done / batchProgress.total) * 100)}%` }}
+                />
+              </div>
+            )}
             {queueRunning && (
               <button
                 onClick={() => { abortQueueRef.current = true; }}
@@ -1356,6 +1439,9 @@ export default function AccountingPage() {
           onDismissSource={drawerState.gmail ? handleDrawerDismiss : undefined}
           onDriveError={setDriveError}
           queueRemaining={queue.length}
+          batchPosition={drawerState.fromQueue && batchProgress && batchProgress.total > 1
+            ? { current: Math.min(batchProgress.done + 1, batchProgress.total), total: batchProgress.total }
+            : undefined}
         />
       )}
     </div>
