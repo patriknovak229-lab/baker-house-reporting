@@ -1,10 +1,11 @@
 import { signIn } from '@/auth';
 import { redirect } from 'next/navigation';
 
-// Two sign-in flows sharing one page:
-//  - operator (default): full-scope `google` provider → reporting app.
-//  - viewer (`?view=1`, used by the /occupancy redirect): minimal-scope
-//    `google-viewer` provider → occupancy page. No Gmail/Drive consent.
+// Two sign-in flows sharing one page (both identity-only — Gmail / Drive use
+// the app's own Google connection, utils/googleConnection):
+//  - operator (default): `google` provider → reporting app.
+//  - viewer (`?view=1`, used by the /occupancy redirect): `google-viewer`
+//    provider → occupancy page.
 async function signInOperator() {
   'use server';
   await signIn('google', { redirectTo: '/' });

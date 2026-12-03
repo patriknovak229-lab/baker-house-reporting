@@ -4,17 +4,12 @@ import { resolveRole } from '@/utils/userRoles';
 
 export const { handlers, auth, signIn, signOut } = NextAuth({
   providers: [
-    // Operator sign-in (main app). Needs Gmail-read + Drive for the reconciliation
-    // / Drive-upload features, so it requests those sensitive scopes + an offline
-    // refresh token. This is the provider that drives the "unverified app" screen.
+    // Operator sign-in (main app). Identity only: Gmail and Drive run on the
+    // app's own Google connection (utils/googleConnection — the truthseeker
+    // account linked on Accounting → Costs), never on the signed-in user's
+    // Google account, so the sign-in holds no mailbox or Drive access.
     Google({
-      authorization: {
-        params: {
-          scope: 'openid email profile https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/drive',
-          access_type: 'offline',
-          prompt: 'consent',
-        },
-      },
+      authorization: { params: { scope: 'openid email profile' } },
     }),
     // Stakeholder "viewer" sign-in (occupancy page only). Bare-minimum identity
     // scopes — no Gmail/Drive — so there's no sensitive-scope consent, no
@@ -34,28 +29,23 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
       // Reject anyone who has no role (app_users / ADMIN_EMAILS)
       return (await resolveRole(user.email)) !== null;
     },
-    async jwt({ token, user, account }) {
+    async jwt({ token, user }) {
       // Re-checked on EVERY request, not just at sign-in, so removing someone
       // or changing their role on /admin/users lands within a minute (the
       // lookup is cached for 60 s). No role any more → null ends the session.
       const role = await resolveRole(user?.email ?? token.email);
       if (!role) return null;
       token.role = role;
-      // Capture Google access + refresh tokens on first sign-in. They stay in
-      // the encrypted JWT only — server routes read them with
-      // utils/googleSessionToken.
-      if (account?.provider === 'google') {
-        token.accessToken = account.access_token;
-        token.refreshToken = account.refresh_token;
-      }
+      // Sessions from before 3 Dec 2026 still carry the Google tokens the old
+      // sign-in stored; drop them on the next request.
+      delete token.accessToken;
+      delete token.refreshToken;
       return token;
     },
     async session({ session, token }) {
       if (token.role) {
         (session.user as unknown as Record<string, unknown>).role = token.role;
       }
-      // Never copy the Google tokens onto the session: this object is also
-      // served to the browser by /api/auth/session.
       return session;
     },
   },
