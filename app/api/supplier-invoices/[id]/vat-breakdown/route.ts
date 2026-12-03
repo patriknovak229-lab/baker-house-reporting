@@ -1,6 +1,5 @@
 import { NextResponse } from 'next/server';
-import { google } from 'googleapis';
-import { getGoogleRefreshToken } from '@/utils/googleSessionToken';
+import { driveErrorMessage, getConnectedDrive } from '@/utils/googleConnection';
 import { requireAccess } from '@/utils/authGuard';
 import { readAllSupplierInvoices, setSupplierInvoiceVatBreakdown } from '@/utils/supplierInvoicesStore';
 import { readAllInvoiceCategories } from '@/utils/invoiceCategoriesStore';
@@ -67,21 +66,16 @@ async function rereadFromDrive(
   vat: number,
   save: (rows: ExtractedVatRow[], status: 'reread') => Promise<Outcome>,
 ): Promise<Outcome> {
-  const refreshToken = await getGoogleRefreshToken();
-  if (!refreshToken) return { status: 'manual', reason: 'No Google sign-in — sign out and back in' };
-
   let data: Buffer;
   try {
-    const oauth2 = new google.auth.OAuth2(process.env.AUTH_GOOGLE_ID, process.env.AUTH_GOOGLE_SECRET);
-    oauth2.setCredentials({ refresh_token: refreshToken });
-    const drive = google.drive({ version: 'v3', auth: oauth2 });
+    const drive = await getConnectedDrive();
     const dl = await drive.files.get(
       { fileId: driveFileId, alt: 'media', supportsAllDrives: true },
       { responseType: 'arraybuffer' },
     );
     data = Buffer.from(dl.data as ArrayBuffer);
-  } catch {
-    return { status: 'manual', reason: 'Could not download the PDF from Drive' };
+  } catch (err) {
+    return { status: 'manual', reason: `Could not download the PDF from Drive — ${driveErrorMessage(err)}` };
   }
 
   try {

@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { GOOGLE_CONNECTION_SCOPES } from '@/utils/googleConnection';
 import { google } from 'googleapis';
 import { Redis } from '@upstash/redis';
 import { requireAccess } from '@/utils/authGuard';
@@ -47,7 +48,8 @@ export async function GET() {
   const url = oauth2.generateAuthUrl({
     access_type: 'offline',
     prompt: 'consent',           // force refresh_token to be returned
-    scope: ['https://www.googleapis.com/auth/gmail.readonly'],
+    // Gmail label scan + every Drive operation (utils/googleConnection)
+    scope: GOOGLE_CONNECTION_SCOPES,
     login_hint: 'truthseeker.sro@gmail.com',
     state,
   });

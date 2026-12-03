@@ -1,6 +1,5 @@
 import { NextResponse } from 'next/server';
-import { google } from 'googleapis';
-import { getGoogleRefreshToken } from '@/utils/googleSessionToken';
+import { connectedDriveOrResponse } from '@/utils/googleConnection';
 import { requireAccess } from '@/utils/authGuard';
 import { Redis } from '@upstash/redis';
 import { getOrCreateInvoiceFolder } from '@/utils/driveInvoice';
@@ -38,19 +37,10 @@ export async function POST() {
   const guard = await requireAccess('accounting', 'change');
   if ('error' in guard) return guard.error;
 
-  const refreshToken = await getGoogleRefreshToken();
-  if (!refreshToken) {
-    return NextResponse.json({ error: 'No Google refresh token in session — sign out and back in.' }, { status: 401 });
-  }
-
-  const oauth2 = new google.auth.OAuth2(process.env.AUTH_GOOGLE_ID, process.env.AUTH_GOOGLE_SECRET);
-  oauth2.setCredentials({ refresh_token: refreshToken });
-  const { token: freshToken } = await oauth2.getAccessToken();
-  if (!freshToken) {
-    return NextResponse.json({ error: 'Could not refresh Google token.' }, { status: 401 });
-  }
-  oauth2.setCredentials({ access_token: freshToken });
-  const drive = google.drive({ version: 'v3', auth: oauth2 });
+  // Drive as the connected Google account (truthseeker), whoever is signed in
+  const conn = await connectedDriveOrResponse();
+  if ('response' in conn) return conn.response;
+  const { drive } = conn;
 
   // Already-imported Drive file ids (named archive copy OR the original source file)
   const invoices = await readAllSupplierInvoices();

@@ -71,8 +71,8 @@ export default function CorporatePage({ role }: { role?: Role }) {
     void loadList();
   }, [loadList]);
 
-  // Invoices the 10:00 cron issued can't be filed to Drive then (no Google
-  // sign-in on the server) — file them now, in the background.
+  // Invoices the 10:00 cron issues are filed to Drive on the next visit — file
+  // them now, in the background.
   useEffect(() => {
     if (allowed) void fileMissingInvoicesToDrive();
   }, [allowed]);

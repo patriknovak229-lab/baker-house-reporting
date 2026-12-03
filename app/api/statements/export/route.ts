@@ -1,8 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { google } from 'googleapis';
 import ExcelJS from 'exceljs';
 import { requireAccess } from '@/utils/authGuard';
-import { getGoogleRefreshToken } from '@/utils/googleSessionToken';
+import { getConnectedDrive } from '@/utils/googleConnection';
 import type { SupplierInvoice } from '@/types/supplierInvoice';
 import type { BankTransaction } from '@/types/bankTransaction';
 import { readAllSettlementGroups } from '@/utils/settlementGroupsStore';
@@ -288,20 +287,11 @@ export async function POST(req: NextRequest) {
   const fileName = `Statements_${from}_${to}.xlsx`;
   const MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 
-  // ── Upload to the fixed Drive folder (signed-in admin's Drive token) ───────
+  // ── Upload to the fixed Drive folder (connected Google account) ───────────
   let driveUrl = '';
   let driveError = '';
   try {
-    const refreshToken = await getGoogleRefreshToken();
-    if (!refreshToken) throw new Error('No Google refresh token in session — sign out and back in.');
-
-    const oauth2 = new google.auth.OAuth2(process.env.AUTH_GOOGLE_ID, process.env.AUTH_GOOGLE_SECRET);
-    oauth2.setCredentials({ refresh_token: refreshToken });
-    const { token: freshToken } = await oauth2.getAccessToken();
-    if (!freshToken) throw new Error('Could not refresh Google token.');
-    oauth2.setCredentials({ access_token: freshToken });
-
-    const drive = google.drive({ version: 'v3', auth: oauth2 });
+    const drive = await getConnectedDrive();
     const { Readable } = await import('stream');
     const res = await drive.files.create({
       requestBody: { name: fileName, parents: [EXPORT_FOLDER_ID], mimeType: MIME },

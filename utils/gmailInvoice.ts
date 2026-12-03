@@ -1,6 +1,5 @@
-import { google } from 'googleapis';
 import type { gmail_v1 } from 'googleapis';
-import { readGmailInvoiceToken } from '@/utils/gmailInvoiceTokenStore';
+import { GoogleConnectionError, getConnectedGmail } from '@/utils/googleConnection';
 import { GMAIL_WHOLE_MESSAGE, type GmailSkipReason } from '@/types/gmailScan';
 
 export type MessagePart = {
@@ -318,33 +317,18 @@ export function linkedPdfFileName(fileName: string | null, messageId: string): s
 // ── Gmail client ────────────────────────────────────────────────────────────
 
 /**
- * Build a Gmail client for the connected invoice account.
- * Returns a structured error (mirroring the requireRole guard shape) when the
- * account isn't connected or the stored refresh token can no longer be refreshed.
+ * Gmail client for the connected Google account (utils/googleConnection).
+ * Returns a structured error when it isn't connected or can't be refreshed.
  */
 export async function createInvoiceGmailClient(): Promise<
   { gmail: gmail_v1.Gmail; account?: string } | { error: string; status: number }
 > {
-  const stored = await readGmailInvoiceToken();
-  if (!stored?.refreshToken) {
-    return { error: 'Invoice Gmail account not connected. Connect it in the Accounting settings.', status: 401 };
-  }
-
-  const clientId = process.env.AUTH_GOOGLE_ID;
-  const clientSecret = process.env.AUTH_GOOGLE_SECRET;
-  if (!clientId || !clientSecret) {
-    return { error: 'Google OAuth credentials not configured', status: 503 };
-  }
-
-  const oauth2 = new google.auth.OAuth2(clientId, clientSecret);
-  oauth2.setCredentials({ refresh_token: stored.refreshToken });
   try {
-    await oauth2.getAccessToken();
-  } catch {
-    return { error: 'Failed to refresh Gmail token. The connection may have expired — please reconnect.', status: 401 };
+    return await getConnectedGmail();
+  } catch (err) {
+    if (err instanceof GoogleConnectionError) return { error: err.message, status: err.status };
+    throw err;
   }
-
-  return { gmail: google.gmail({ version: 'v1', auth: oauth2 }), account: stored.email };
 }
 
 /**

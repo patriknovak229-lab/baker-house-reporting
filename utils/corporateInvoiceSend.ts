@@ -9,12 +9,12 @@
  * CHROMIUM_ROUTES (next.config.ts), and utils/pdfTracing.test.ts checks that.
  */
 import QRCodeLib from 'qrcode';
-import { google, type drive_v3 } from 'googleapis';
+import type { drive_v3 } from 'googleapis';
 import { getAgreementDetail } from '@/data-access/corporate';
 import { getInvoice, listDueScheduledInvoices, listInvoicesByStatus, updateInvoice } from '@/data-access/corporateInvoices';
 import { getRedis } from '@/utils/beds24Reservations';
 import { getOrCreateRevenueFolder, invoiceFileName } from '@/utils/driveInvoice';
-import { getGoogleRefreshToken } from '@/utils/googleSessionToken';
+import { GoogleConnectionError, getConnectedDrive } from '@/utils/googleConnection';
 import { readAllRevenueInvoices } from '@/utils/revenueInvoicesStore';
 import { generatePDF } from '@/utils/pdfGenerate';
 import { sendMailWithRetry } from '@/utils/invoiceSend';
@@ -162,20 +162,17 @@ export async function sendInvoice(
 // ─── Filing the PDF in Drive ─────────────────────────────────────────────────
 
 /**
- * Drive as the signed-in operator. Uploads run on their Google token, read
- * from the session cookie — so only a browser request can file. The cron has
- * no session: invoices it issues are filed by the next Corporate tab visit
- * (filePendingInvoicesToDrive).
+ * Drive as the connected Google account (truthseeker — utils/googleConnection),
+ * whoever is signed in. Invoices the cron issues are still filed by the next
+ * Corporate tab visit (filePendingInvoicesToDrive).
  */
-async function sessionDrive(): Promise<drive_v3.Drive> {
-  const refreshToken = await getGoogleRefreshToken();
-  if (!refreshToken) throw new InvoiceError('No Google sign-in token — sign out and back in to file invoices to Drive', 401);
-  const oauth2 = new google.auth.OAuth2(process.env.AUTH_GOOGLE_ID, process.env.AUTH_GOOGLE_SECRET);
-  oauth2.setCredentials({ refresh_token: refreshToken });
-  const { token } = await oauth2.getAccessToken();
-  if (!token) throw new InvoiceError('Could not refresh the Google token — sign out and back in', 401);
-  oauth2.setCredentials({ access_token: token });
-  return google.drive({ version: 'v3', auth: oauth2 });
+async function connectedDrive(): Promise<drive_v3.Drive> {
+  try {
+    return await getConnectedDrive();
+  } catch (err) {
+    if (err instanceof GoogleConnectionError) throw new InvoiceError(err.message, err.status);
+    throw err;
+  }
 }
 
 export type DriveFiling =
@@ -213,7 +210,7 @@ export async function fileInvoiceToDrive(
     const record = (await readAllRevenueInvoices()).find((r) => r.id === revenueIdFor(inv.id));
     if (record?.driveFileId) return { outcome: 'already', url: driveLink(record.driveFileId, record.driveUrl) };
 
-    const drive = opts.drive ?? (await sessionDrive());
+    const drive = opts.drive ?? (await connectedDrive());
     const pdf = opts.pdf ?? (await renderInvoicePdf(inv));
     const folderId = await getOrCreateRevenueFolder(drive, redis);
     const name = invoiceFileName(inv.issueDate, inv.billTo.companyName, inv.invoiceNumber, inv.amountCzk ?? 0);
@@ -257,7 +254,7 @@ export async function filePendingInvoicesToDrive(max = 3): Promise<{ filed: stri
   const todo = invoices.filter((i) => i.invoiceNumber && !filedIds.has(revenueIdFor(i.id)));
   if (todo.length === 0) return { filed: [], pending: 0, errors: [] };
 
-  const drive = await sessionDrive();
+  const drive = await connectedDrive();
   const filed: string[] = [];
   const errors: string[] = [];
   for (const inv of todo.slice(0, max)) {

@@ -1,8 +1,8 @@
 import { NextResponse } from 'next/server';
-import { google } from 'googleapis';
+import { google, type drive_v3 } from 'googleapis';
 import { PDFDocument } from 'pdf-lib';
 import sharp from 'sharp';
-import { getGoogleRefreshToken } from '@/utils/googleSessionToken';
+import { connectedDriveOrResponse, driveErrorMessage } from '@/utils/googleConnection';
 import { requireAccess } from '@/utils/authGuard';
 import { Redis } from '@upstash/redis';
 import { readAllRevenueInvoices, writeAllRevenueInvoices } from '@/utils/revenueInvoicesStore';
@@ -48,10 +48,10 @@ export async function POST(request: Request) {
   const guard = await requireAccess('accounting', 'change');
   if ('error' in guard) return guard.error;
 
-  const refreshToken = await getGoogleRefreshToken();
-  if (!refreshToken) {
-    return NextResponse.json({ error: 'No refresh token. Please sign out and sign in again.' }, { status: 401 });
-  }
+  // Drive as the connected Google account (truthseeker), whoever is signed in
+  const conn = await connectedDriveOrResponse();
+  if ('response' in conn) return conn.response;
+  const { drive } = conn;
 
   const formData  = await request.formData();
   const file        = formData.get('file') as File | null;
@@ -91,25 +91,21 @@ export async function POST(request: Request) {
 
   const fileName = `${invoiceDate}_${safe(clientName)}_${safe(invoiceNumber)}_${amountCZK}CZK.pdf`;
 
-  const oauth2 = new google.auth.OAuth2(process.env.AUTH_GOOGLE_ID, process.env.AUTH_GOOGLE_SECRET);
-  oauth2.setCredentials({ refresh_token: refreshToken });
-  const { token: freshToken } = await oauth2.getAccessToken();
-  if (!freshToken) {
-    return NextResponse.json({ error: 'Could not refresh Google token.' }, { status: 401 });
+  let created: drive_v3.Schema$File;
+  try {
+    const folderId = await getOrCreateFolder(drive);
+    const { Readable } = await import('stream');
+    created = (await drive.files.create({
+      requestBody: { name: fileName, parents: [folderId], mimeType: 'application/pdf' },
+      media: { mimeType: 'application/pdf', body: Readable.from(buffer) },
+      fields: 'id,name,webViewLink',
+    })).data;
+  } catch (err) {
+    console.error('[revenue drive-upload] failed:', err);
+    return NextResponse.json({ error: driveErrorMessage(err) }, { status: 502 });
   }
-  oauth2.setCredentials({ access_token: freshToken });
 
-  const drive    = google.drive({ version: 'v3', auth: oauth2 });
-  const folderId = await getOrCreateFolder(drive);
-
-  const { Readable } = await import('stream');
-  const res = await drive.files.create({
-    requestBody: { name: fileName, parents: [folderId], mimeType: 'application/pdf' },
-    media: { mimeType: 'application/pdf', body: Readable.from(buffer) },
-    fields: 'id,name,webViewLink',
-  });
-
-  const { id, name, webViewLink } = res.data;
+  const { id, name, webViewLink } = created;
 
   // If invoiceId provided, persist drive fields back to the store
   if (invoiceId) {

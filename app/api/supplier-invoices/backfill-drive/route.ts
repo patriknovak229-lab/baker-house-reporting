@@ -1,7 +1,6 @@
 import { NextResponse } from 'next/server';
-import { google } from 'googleapis';
 import { Redis } from '@upstash/redis';
-import { getGoogleRefreshToken } from '@/utils/googleSessionToken';
+import { connectedDriveOrResponse } from '@/utils/googleConnection';
 import { requireAccess } from '@/utils/authGuard';
 import { createInvoiceGmailClient, fetchInvoicePdfForMessage } from '@/utils/gmailInvoice';
 import { uploadInvoicePdfToDrive } from '@/utils/driveInvoice';
@@ -27,15 +26,6 @@ export async function POST() {
   const redis = getRedis();
   if (!redis) return NextResponse.json({ error: 'Redis not configured' }, { status: 503 });
 
-  // The admin's own Google session token is used for the Drive upload
-  const refreshToken = await getGoogleRefreshToken();
-  if (!refreshToken) {
-    return NextResponse.json(
-      { error: 'No Google refresh token in session. Sign out and sign in again, then retry.' },
-      { status: 401 },
-    );
-  }
-
   const invoices = await readAllSupplierInvoices();
   const targets = invoices.filter((inv) => !inv.driveUrl && inv.gmailMessageId);
 
@@ -43,23 +33,10 @@ export async function POST() {
     return NextResponse.json({ scanned: 0, updated: 0, failed: [] });
   }
 
-  // Validate the admin's Drive token once, up front, for a clean error
-  const clientId = process.env.AUTH_GOOGLE_ID;
-  const clientSecret = process.env.AUTH_GOOGLE_SECRET;
-  if (!clientId || !clientSecret) {
-    return NextResponse.json({ error: 'Google OAuth credentials not configured' }, { status: 503 });
-  }
-  const driveAuth = new google.auth.OAuth2(clientId, clientSecret);
-  driveAuth.setCredentials({ refresh_token: refreshToken });
-  try {
-    await driveAuth.getAccessToken();
-  } catch {
-    return NextResponse.json(
-      { error: 'Google Drive sign-in has expired. Sign out and sign in again, then retry.' },
-      { status: 401 },
-    );
-  }
-  const drive = google.drive({ version: 'v3', auth: driveAuth });
+  // Drive as the connected Google account (truthseeker), whoever is signed in
+  const conn = await connectedDriveOrResponse();
+  if ('response' in conn) return conn.response;
+  const { drive } = conn;
 
   // Gmail client for the connected invoice account
   const gmailResult = await createInvoiceGmailClient();

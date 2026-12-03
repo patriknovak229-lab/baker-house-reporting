@@ -1,8 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { Redis } from '@upstash/redis';
-import { google } from 'googleapis';
 import { requireAccess } from '@/utils/authGuard';
-import { getGoogleRefreshToken } from '@/utils/googleSessionToken';
+import { getConnectedDrive } from '@/utils/googleConnection';
 import type { SupplierInvoice } from '@/types/supplierInvoice';
 import { readAllSettlementGroups } from '@/utils/settlementGroupsStore';
 import { readAllRevenueInvoices } from '@/utils/revenueInvoicesStore';
@@ -113,16 +112,8 @@ export async function POST(req: NextRequest) {
   const copyable = items.filter((it): it is Item & { fileId: string } => !!it.fileId);
 
   try {
-    // Drive client from the signed-in admin's refresh token (same path as the XLSX export)
-    const refreshToken = await getGoogleRefreshToken();
-    if (!refreshToken) throw new Error('No Google refresh token in session — sign out and back in.');
-
-    const oauth2 = new google.auth.OAuth2(process.env.AUTH_GOOGLE_ID, process.env.AUTH_GOOGLE_SECRET);
-    oauth2.setCredentials({ refresh_token: refreshToken });
-    const { token } = await oauth2.getAccessToken();
-    if (!token) throw new Error('Could not refresh Google token.');
-    oauth2.setCredentials({ access_token: token });
-    const drive = google.drive({ version: 'v3', auth: oauth2 });
+    // Drive as the connected Google account (truthseeker), whoever is signed in
+    const drive = await getConnectedDrive();
 
     const parentId = await getOrCreateInvoiceFolder(drive, redis);
     const sub      = await getOrCreateSubfolder(drive, parentId, `Statements_${from}_${to}`);

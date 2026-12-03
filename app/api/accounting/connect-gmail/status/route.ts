@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { requireAccess } from '@/utils/authGuard';
 import { readGmailInvoiceToken, deleteGmailInvoiceToken } from '@/utils/gmailInvoiceTokenStore';
+import { hasDriveScope } from '@/utils/googleConnection';
 
 /** GET /api/accounting/connect-gmail/status
  *  Returns whether the invoice Gmail account is connected. */
@@ -15,6 +16,8 @@ export async function GET() {
     connected: true,
     email: token.email,
     connectedAt: token.connectedAt,
+    /** false until Google is reconnected with Drive access */
+    drive: hasDriveScope(token.scope),
   });
 }
 

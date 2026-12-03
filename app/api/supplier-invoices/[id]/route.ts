@@ -1,6 +1,5 @@
 import { NextResponse } from 'next/server';
-import { google } from 'googleapis';
-import { getGoogleRefreshToken } from '@/utils/googleSessionToken';
+import { getConnectedDrive } from '@/utils/googleConnection';
 import { requireAccess } from '@/utils/authGuard';
 import type { SupplierInvoice } from '@/types/supplierInvoice';
 import { readAllSupplierInvoices, writeAllSupplierInvoices } from '@/utils/supplierInvoicesStore';
@@ -52,20 +51,8 @@ export async function DELETE(
   // Delete the PDF from Drive if one exists
   if (invoice.driveFileId) {
     try {
-      const refreshToken = await getGoogleRefreshToken();
-      if (refreshToken) {
-        const oauth2 = new google.auth.OAuth2(
-          process.env.AUTH_GOOGLE_ID,
-          process.env.AUTH_GOOGLE_SECRET,
-        );
-        oauth2.setCredentials({ refresh_token: refreshToken });
-        const { token: freshToken } = await oauth2.getAccessToken();
-        if (freshToken) {
-          oauth2.setCredentials({ access_token: freshToken });
-          const drive = google.drive({ version: 'v3', auth: oauth2 });
-          await drive.files.delete({ fileId: invoice.driveFileId });
-        }
-      }
+      const drive = await getConnectedDrive();
+      await drive.files.delete({ fileId: invoice.driveFileId, supportsAllDrives: true });
     } catch (err) {
       // Non-fatal: log but still delete from Redis
       console.error('Drive file deletion failed:', err);

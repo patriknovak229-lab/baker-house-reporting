@@ -9,6 +9,8 @@ export interface GmailInvoiceToken {
   refreshToken: string;
   email: string;
   connectedAt: string;
+  /** Scopes Google granted (space-separated) — Drive is needed for all Drive filing (utils/googleConnection) */
+  scope?: string;
 }
 
 function getRedis(): Redis | null {
@@ -78,6 +80,7 @@ export async function GET(request: Request) {
     refreshToken: tokens.refresh_token,
     email,
     connectedAt: new Date().toISOString(),
+    scope: tokens.scope ?? undefined,
   };
   await writeGmailInvoiceToken(tokenData);
 

@@ -60,6 +60,14 @@ interface GmailStatus {
   connected: boolean;
   email?: string;
   connectedAt?: string;
+  /** Drive access granted — every Drive upload / scan runs on this connection */
+  drive?: boolean;
+}
+
+/** The error text of a failed Drive upload response */
+async function driveUploadError(res: Response): Promise<string> {
+  const data = await res.json().catch(() => ({})) as { error?: string };
+  return data.error ?? `Drive upload failed (${res.status})`;
 }
 
 type QueueItem = ImportQueueItem;
@@ -86,12 +94,30 @@ function GmailConnectionBanner({ status, onDisconnect }: { status: GmailStatus |
         <div className="flex items-center gap-2.5">
           <span className="w-2 h-2 rounded-full bg-amber-400 flex-shrink-0" />
           <div>
-            <p className="text-sm font-medium text-amber-800">Invoice Gmail not connected</p>
-            <p className="text-xs text-amber-600">Connect truthseeker.sro@gmail.com to enable Gmail sync</p>
+            <p className="text-sm font-medium text-amber-800">Google not connected</p>
+            <p className="text-xs text-amber-600">Connect truthseeker.sro@gmail.com — it reads the invoice Gmail label and files every PDF to Drive</p>
           </div>
         </div>
         <a href="/api/accounting/connect-gmail" className="px-3 py-1.5 bg-amber-600 text-white text-xs font-medium rounded-lg hover:bg-amber-700 whitespace-nowrap">
-          Connect Gmail
+          Connect Google
+        </a>
+      </div>
+    );
+  }
+  if (!status.drive) {
+    return (
+      <div className="flex items-center justify-between bg-amber-50 border border-amber-200 rounded-xl px-4 py-3 gap-3">
+        <div className="flex items-center gap-2.5">
+          <span className="w-2 h-2 rounded-full bg-amber-400 flex-shrink-0" />
+          <div>
+            <p className="text-sm font-medium text-amber-800">Google connected for Gmail only — Drive uploads are off</p>
+            <p className="text-xs text-amber-600">
+              Reconnect {status.email} once and allow Google Drive: invoice PDFs, the Drive scan and statement exports all go through this account.
+            </p>
+          </div>
+        </div>
+        <a href="/api/accounting/connect-gmail" className="px-3 py-1.5 bg-amber-600 text-white text-xs font-medium rounded-lg hover:bg-amber-700 whitespace-nowrap">
+          Reconnect Google
         </a>
       </div>
     );
@@ -101,7 +127,7 @@ function GmailConnectionBanner({ status, onDisconnect }: { status: GmailStatus |
       <div className="flex items-center gap-2.5">
         <span className="w-2 h-2 rounded-full bg-green-500 flex-shrink-0" />
         <div>
-          <p className="text-sm font-medium text-green-800">Invoice Gmail connected</p>
+          <p className="text-sm font-medium text-green-800">Google connected — Gmail + Drive</p>
           <p className="text-xs text-green-600">{status.email}</p>
         </div>
       </div>
@@ -158,7 +184,7 @@ function SkippedDuplicatesBanner({ entries, onDismiss, title }: {
   );
 }
 
-function DriveFailureBanner({ count, onDismiss }: { count: number; onDismiss: () => void }) {
+function DriveFailureBanner({ count, error, onDismiss }: { count: number; error: string | null; onDismiss: () => void }) {
   if (count === 0) return null;
   return (
     <div className="flex items-start justify-between bg-amber-50 border border-amber-200 rounded-xl px-4 py-3 gap-3">
@@ -169,8 +195,8 @@ function DriveFailureBanner({ count, onDismiss }: { count: number; onDismiss: ()
             {count} invoice{count !== 1 ? 's' : ''} saved without a Google Drive copy
           </p>
           <p className="text-xs text-amber-700 mt-0.5">
-            The Drive upload failed — your Google sign-in has likely expired. Sign out and back in,
-            then use the “↑ Upload” button in the Drive column to add the missing PDF{count !== 1 ? 's' : ''}.
+            {error ?? 'The Drive upload failed.'} Once that is fixed, use the “↑ Upload” button in the Drive
+            column to add the missing PDF{count !== 1 ? 's' : ''}.
           </p>
         </div>
       </div>
@@ -294,6 +320,8 @@ export default function AccountingPage() {
   const [whitelist, setWhitelist] = useState<WhitelistedSupplier[]>([]);
   const [autoSavedEntries, setAutoSavedEntries] = useState<AutoSavedEntry[]>([]);
   const [driveFailures, setDriveFailures] = useState(0);
+  /** Why the last Drive upload failed (shown in the banner) */
+  const [driveError, setDriveError] = useState<string | null>(null);
   const [backfilling, setBackfilling] = useState(false);
   const [backfillMsg, setBackfillMsg] = useState<string | null>(null);
   const [queueRunning, setQueueRunning] = useState(false);
@@ -423,7 +451,7 @@ export default function AccountingPage() {
   }, [loadInvoices, loadGmailStatus, loadWhitelist, loadBankTransactions]);
 
   async function handleDisconnectGmail() {
-    if (!confirm('Disconnect the invoice Gmail account?')) return;
+    if (!confirm('Disconnect Google? The Gmail scan and every Drive upload stop until it is connected again.')) return;
     await fetch('/api/accounting/connect-gmail/status', { method: 'DELETE' });
     setGmailStatus({ connected: false });
   }
@@ -456,6 +484,8 @@ export default function AccountingPage() {
         driveFileId = d.fileId;
         driveFileName = d.fileName;
         driveUrl = d.driveUrl;
+      } else {
+        setDriveError(await driveUploadError(driveRes));
       }
     } catch { /* non-fatal */ }
 
@@ -636,6 +666,7 @@ export default function AccountingPage() {
     setShowImportModal(false);
     setAutoSavedEntries([]);
     setDriveFailures(0);
+    setDriveError(null);
     setSkippedDupes([]);
     setSkippedOta([]);
     setFailedDownloads([]);
@@ -767,7 +798,10 @@ export default function AccountingPage() {
     fd.append('amountCZK', String(Math.round(inv.amountCZK)));
     fd.append('invoiceDate', inv.invoiceDate);
     const driveRes = await fetch('/api/supplier-invoices/drive-upload', { method: 'POST', body: fd });
-    if (!driveRes.ok) return;
+    if (!driveRes.ok) {
+      alert(await driveUploadError(driveRes));
+      return;
+    }
     const d = await driveRes.json() as { fileId: string; fileName: string; driveUrl: string };
     const updated: SupplierInvoice = {
       ...inv,
@@ -1031,7 +1065,7 @@ export default function AccountingPage() {
       <AutoSavedBanner entries={autoSavedEntries} onDismiss={() => setAutoSavedEntries([])} />
 
       {/* Drive upload failures (e.g. expired Google sign-in) */}
-      <DriveFailureBanner count={driveFailures} onDismiss={() => setDriveFailures(0)} />
+      <DriveFailureBanner count={driveFailures} error={driveError} onDismiss={() => { setDriveFailures(0); setDriveError(null); }} />
 
       {/* Already-imported invoices auto-skipped during a batch */}
       <SkippedDuplicatesBanner entries={skippedDupes} onDismiss={() => setSkippedDupes([])} />
@@ -1320,6 +1354,7 @@ export default function AccountingPage() {
           onSaveAndWhitelist={drawerState.existing ? undefined : handleSaveAndWhitelist}
           onClose={handleDrawerClose}
           onDismissSource={drawerState.gmail ? handleDrawerDismiss : undefined}
+          onDriveError={setDriveError}
           queueRemaining={queue.length}
         />
       )}

@@ -32,6 +32,8 @@ interface Props {
   onClose: () => void;
   /** Gmail scan item: settle it so the scan never offers it again ('duplicate' from the duplicate warning) */
   onDismissSource?: (outcome: 'dismissed' | 'duplicate') => void;
+  /** Why the Drive upload before saving failed (the invoice is still saved) */
+  onDriveError?: (message: string) => void;
   queueRemaining?: number;
 }
 
@@ -131,6 +133,7 @@ export default function InvoiceReviewDrawer({
   onSaveAndWhitelist,
   onClose,
   onDismissSource,
+  onDriveError,
   queueRemaining = 0,
 }: Props) {
   const { categories } = useCategories();
@@ -328,6 +331,9 @@ export default function InvoiceReviewDrawer({
           driveFileId = d.fileId;
           driveFileName = d.fileName;
           driveUrl = d.driveUrl;
+        } else {
+          const data = await driveRes.json().catch(() => ({})) as { error?: string };
+          onDriveError?.(data.error ?? `Drive upload failed (${driveRes.status})`);
         }
       } catch { /* non-fatal */ } finally {
         setDriveUploading(false);

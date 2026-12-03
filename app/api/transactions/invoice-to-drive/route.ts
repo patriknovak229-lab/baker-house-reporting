@@ -17,10 +17,9 @@
  * invoiced. Reconciliation state on an existing record is preserved.
  */
 import { NextResponse } from 'next/server';
-import { google } from 'googleapis';
 import QRCodeLib from 'qrcode';
 import { Redis } from '@upstash/redis';
-import { getGoogleRefreshToken } from '@/utils/googleSessionToken';
+import { connectedDriveOrResponse } from '@/utils/googleConnection';
 import { requireAccess } from '@/utils/authGuard';
 import { generatePDF } from '@/utils/pdfGenerate';
 import {
@@ -52,10 +51,10 @@ export async function POST(request: Request) {
   const guard = await requireAccess('transactions', 'change');
   if ('error' in guard) return guard.error;
 
-  const refreshToken = await getGoogleRefreshToken();
-  if (!refreshToken) {
-    return NextResponse.json({ error: 'No refresh token. Please sign out and sign in again.' }, { status: 401 });
-  }
+  // Drive as the connected Google account (truthseeker), whoever is signed in
+  const conn = await connectedDriveOrResponse();
+  if ('response' in conn) return conn.response;
+  const { drive } = conn;
 
   const { reservation, includeQR, modification, split }: {
     reservation: Reservation;
@@ -95,15 +94,6 @@ export async function POST(request: Request) {
   const pdfBuffer = await generatePDF(html);
 
   // ── Upload to Drive ──────────────────────────────────────────────────────
-  const oauth2 = new google.auth.OAuth2(process.env.AUTH_GOOGLE_ID, process.env.AUTH_GOOGLE_SECRET);
-  oauth2.setCredentials({ refresh_token: refreshToken });
-  const { token: freshToken } = await oauth2.getAccessToken();
-  if (!freshToken) {
-    return NextResponse.json({ error: 'Could not refresh Google token.' }, { status: 401 });
-  }
-  oauth2.setCredentials({ access_token: freshToken });
-
-  const drive    = google.drive({ version: 'v3', auth: oauth2 });
   const folderId = await getOrCreateRevenueFolder(drive, redis);
 
   const guestName  = `${reservation.firstName}_${reservation.lastName}`;
