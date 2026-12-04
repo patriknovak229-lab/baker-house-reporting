@@ -55,6 +55,12 @@ export interface WebBookingRef {
   price: number;
   isCancelled: boolean;
   guestName: string;
+  /**
+   * The stay the guest paid for when the drawer's "Shorten stay" later moved the
+   * Beds24 dates (reservation overlay `stayShortened`). The Stripe session keeps
+   * the original dates, so a shortened booking only matches on these.
+   */
+  originalStay?: { checkInDate: string; checkOutDate: string; price: number } | null;
 }
 
 export interface PlannedLine {
@@ -97,7 +103,8 @@ function stayFromText(s?: string): { arrival?: string; departure?: string } {
 
 /**
  * The Direct-Web booking(s) a website charge paid for: same stay; the one with the
- * charged price, or several rows of one multi-room order that sum to it.
+ * charged price, or several rows of one multi-room order that sum to it. A stay
+ * shortened after payment is matched on the dates and price the guest paid for.
  */
 export function matchWebBooking(
   arrival: string | undefined,
@@ -106,11 +113,18 @@ export function matchWebBooking(
   bookings: WebBookingRef[],
 ): WebBookingRef[] {
   if (!arrival || !departure) return [];
-  const sameStay = bookings.filter((b) => b.channel === 'Direct-Web' && b.checkInDate === arrival && b.checkOutDate === departure);
+  /** What the guest paid for this booking when its paid stay is arrival → departure, else null */
+  const paidPrice = (b: WebBookingRef): number | null => {
+    const o = b.originalStay;
+    if (o && o.checkInDate === arrival && o.checkOutDate === departure) return o.price;
+    if (b.checkInDate === arrival && b.checkOutDate === departure) return b.price;
+    return null;
+  };
+  const sameStay = bookings.filter((b) => b.channel === 'Direct-Web' && paidPrice(b) !== null);
   const active = sameStay.filter((b) => !b.isCancelled);
-  const exact = active.filter((b) => sameMoney(b.price, amount));
+  const exact = active.filter((b) => sameMoney(paidPrice(b) ?? 0, amount));
   if (exact.length === 1) return exact;
-  if (active.length >= 2 && sameMoney(active.reduce((s, b) => s + b.price, 0), amount)) return active;
+  if (active.length >= 2 && sameMoney(active.reduce((s, b) => s + (paidPrice(b) ?? 0), 0), amount)) return active;
   if (active.length === 1) return active;            // e.g. a voucher made the charge differ
   if (active.length === 0 && sameStay.length === 1) return sameStay; // cancelled after paying
   return [];

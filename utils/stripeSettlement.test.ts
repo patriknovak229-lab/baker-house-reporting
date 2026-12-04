@@ -125,6 +125,34 @@ describe('matchWebBooking', () => {
   });
 });
 
+// The real 2 Nov 2026 payout: BH-92586229 paid 27 Sep → 25 Oct, was shortened to
+// 3 Oct in the drawer, and 12 183.92 Kč came back by Stripe refund on 22 Oct.
+describe('planStripeSettlement — shortened stay (2 Nov 2026 payout)', () => {
+  const shortened = booking('BH-92586229', '2026-09-27', '2026-10-03', 48735.6, {
+    originalStay: { checkInDate: '2026-09-27', checkOutDate: '2026-10-25', price: 48735.6 },
+  });
+  const lines: PayoutLine[] = [
+    web('c', '2026-09-04', 48735.6, 1590.41, '2026-09-27', '2026-10-25'),
+    { id: 'r', kind: 'refund', date: '2026-10-22', amount: -12183.92, fee: 0, net: -12183.92,
+      sessionId: 'cs_c', metadata: { arrival: '2026-09-27', departure: '2026-10-25' } },
+  ];
+  const net = 48735.6 - 1590.41 - 12183.92;
+
+  it('ties the charge and its refund to the booking by the dates the guest paid for', () => {
+    const plan = planStripeSettlement({ tx: payoutTx(net), payout: { payoutId: 'po_nov', amount: net, arrivalDate: '2026-11-02', lines },
+      revenueInvoices: [], bookings: [shortened] });
+    expect(plan.issues).toEqual([]);
+    expect(plan.lines.map((l) => l.reservationNumbers)).toEqual([['BH-92586229'], ['BH-92586229']]);
+    expect(plan.newRevenue).toBe(36551.68);
+  });
+
+  it('still flags it when the shortening is unknown', () => {
+    const plan = planStripeSettlement({ tx: payoutTx(net), payout: { payoutId: 'po_nov', amount: net, arrivalDate: '2026-11-02', lines },
+      revenueInvoices: [], bookings: [{ ...shortened, originalStay: null }] });
+    expect(plan.issues.some((i) => i.includes("Couldn't tie"))).toBe(true);
+  });
+});
+
 describe('applyStripeSettlement', () => {
   const fresh = () => ({
     transactions: [payoutTx(10856.45)],

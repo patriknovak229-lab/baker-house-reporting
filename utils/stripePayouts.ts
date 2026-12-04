@@ -7,6 +7,7 @@
 import Stripe from 'stripe';
 import type { BankTransaction } from '@/types/bankTransaction';
 import type { RevenueInvoice } from '@/types/revenueInvoice';
+import type { StayShortening } from '@/types/reservation';
 import {
   planStripeSettlement,
   type PayoutLine, type StripePayoutContents, type StripeSettlementPlan, type WebBookingRef,
@@ -96,18 +97,31 @@ export async function loadPayoutContents(stripe: Stripe, payout: Stripe.Payout):
 
 /** Direct-Web bookings from the Postgres bookings mirror, in the shape the planner matches on */
 export async function loadWebBookings(): Promise<WebBookingRef[]> {
-  const { listBookingsMirrorPg } = await import('@/data-access/bookingsMirror');
-  return (await listBookingsMirrorPg())
+  const [{ listBookingsMirrorPg }, { readAllReservationOverrides }] = await Promise.all([
+    import('@/data-access/bookingsMirror'),
+    import('@/utils/reservationOverridesStore'),
+  ]);
+  const [rows, overrides] = await Promise.all([
+    listBookingsMirrorPg(),
+    readAllReservationOverrides<{ stayShortened?: StayShortening | null }>(),
+  ]);
+  return rows
     .filter((b) => b.channel === 'Direct-Web')
-    .map((b) => ({
-      reservationNumber: b.reservationNumber,
-      channel: b.channel,
-      checkInDate: b.checkInDate,
-      checkOutDate: b.checkOutDate,
-      price: Number(b.price),
-      isCancelled: b.isCancelled,
-      guestName: `${b.firstName} ${b.lastName}`.trim(),
-    }));
+    .map((b) => {
+      const s = overrides[b.reservationNumber]?.stayShortened;
+      return {
+        reservationNumber: b.reservationNumber,
+        channel: b.channel,
+        checkInDate: b.checkInDate,
+        checkOutDate: b.checkOutDate,
+        price: Number(b.price),
+        isCancelled: b.isCancelled,
+        guestName: `${b.firstName} ${b.lastName}`.trim(),
+        originalStay: s?.fromArrival && s.fromDeparture
+          ? { checkInDate: s.fromArrival, checkOutDate: s.fromDeparture, price: Number(s.originalPriceCzk) }
+          : null,
+      };
+    });
 }
 
 /** Fetch a credit's payout from Stripe and plan its settlement. */
