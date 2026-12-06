@@ -398,7 +398,7 @@ export async function POST(req: NextRequest) {
   });
 
   // ── Post-booking contact question (phone / car / plate) ──
-  // Catch-up capture, the one reminder, no-phone alerts, drawer phones → Beds24.
+  // Catch-up capture, the one reminder, drawer phones → Beds24.
   // Self-throttled to one pass per 15 min (Redis lock), so it can ride every fire.
   after(async () => {
     try {

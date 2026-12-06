@@ -8,10 +8,9 @@
  *   runContactPass — every ~15 min from the same webhook poll (Vercel crons here
  *     run once a day, so the invoice reminders live there too): catch replies
  *     the realtime path missed, send the ONE follow-up when an answer is still
- *     missing, Telegram the ops group when a guest arrives today/tomorrow with
- *     no phone, and copy phones typed into the drawer into Beds24.
+ *     missing, and copy phones typed into the drawer into Beds24.
  *
- * Bookkeeping (captured / reminded / alerted / synced) lives in short-lived
+ * Bookkeeping (captured / reminded / synced) lives in short-lived
  * Redis keys, NOT in reservation overrides: the drawer re-posts a reservation's
  * whole override object, so a stale tab could wipe a "reminded" marker and
  * cause a second reminder. Only the guest's actual answers go into overrides.
@@ -26,11 +25,9 @@ import {
   fetchRecentMessagesByBooking,
   type ConversationMessage,
 } from '@/utils/beds24Conversation';
-import { mapRoom } from '@/utils/beds24Reservations';
 import { readAllReservationOverrides, writeAllReservationOverrides } from '@/utils/reservationOverridesStore';
 import { readAllAutoReplyLog, writeAllAutoReplyLog } from '@/utils/autoReplyLogStore';
 import { markAutoSent } from '@/utils/operatorActivity';
-import { escapeHtml, sendTelegram } from '@/utils/telegram';
 import { toE164 } from '@/utils/phone';
 import { extractGuestContact, type ExtractedContact } from '@/utils/guestContactExtractor';
 import {
@@ -39,7 +36,6 @@ import {
   findContactAsk,
   guestRepliesAfter,
   isGuestMessagingHour,
-  noPhoneAlertDue,
   normalizePlate,
   pragueDate,
   pragueTime,
@@ -55,7 +51,6 @@ const PASS_LOCK_KEY = 'baker:contact-req:pass';
 const PASS_INTERVAL_SECONDS = 15 * 60;
 const capturedKey = (messageId: number) => `baker:contact-req:captured:${messageId}`;
 const remindedKey = (bookingId: number) => `baker:contact-req:reminded:${bookingId}`;
-const noPhoneKey = (bookingId: number) => `baker:contact-req:no-phone:${bookingId}`;
 const phoneSyncedKey = (bookingId: number) => `baker:contact-req:phone-synced:${bookingId}`;
 const noAskKey = (bookingId: number) => `baker:contact-req:no-ask:${bookingId}`;
 const DAY_S = 24 * 60 * 60;
@@ -441,7 +436,6 @@ export async function runContactPass(redis: Redis | null, now = new Date()): Pro
   let reminders = 0;
   let threadFetches = 0;
   let phoneSyncs = 0;
-  const noPhone: CachedBooking[] = [];
 
   // Copy a phone typed into the drawer (or captured earlier) into Beds24.
   for (const b of bookings) {
@@ -543,32 +537,9 @@ export async function runContactPass(redis: Redis | null, now = new Date()): Pro
         }
       }
     }
-
-    if (needs.phone && b.arrival && b.departure && noPhoneAlertDue({ arrival: b.arrival, departure: b.departure, askedAt, now })) {
-      const claimed = await redis.set(noPhoneKey(b.id), now.toISOString(), { nx: true, ex: 14 * DAY_S });
-      if (claimed) noPhone.push(b);
-    }
-  }
-
-  if (noPhone.length > 0) {
-    const lines = noPhone
-      .sort((a, z) => (a.arrival ?? '').localeCompare(z.arrival ?? ''))
-      .map((b) => {
-        const name = escapeHtml([b.firstName, b.lastName].filter(Boolean).join(' ') || `#${b.id}`);
-        const when = b.arrival === today ? 'today' : 'tomorrow';
-        return `• ${name} · ${escapeHtml(mapRoom(Number(b.roomId)))} · arrives ${when} · ${escapeHtml(b.apiSource || 'Direct')} · BH-${b.id}`;
-      });
-    await sendTelegram(
-      [
-        `📵 <b>No guest phone — arriving soon</b>`,
-        ...lines,
-        '',
-        'Booking.com: extranet → reservation → "Show phone number", then paste it into the drawer (Phone ✏️). It reaches Beds24 within 15 min.',
-      ].join('\n'),
-    );
   }
 
   console.log(
-    `[guest-contact] pass: ${bookings.length} live (${fresh.length} read from Beds24), ${extractions} extracted, ${reminders} reminders, ${noPhone.length} no-phone alerts, ${phoneSyncs} phone syncs, ${threadFetches} thread reads`,
+    `[guest-contact] pass: ${bookings.length} live (${fresh.length} read from Beds24), ${extractions} extracted, ${reminders} reminders, ${phoneSyncs} phone syncs, ${threadFetches} thread reads`,
   );
 }

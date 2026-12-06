@@ -144,7 +144,7 @@ function addDays(date: string, days: number): string {
  * (15.5 % of Booking.com guests book within 24 h of arrival, 27 % within 3 days):
  *   - booked > 3 days ahead  → 3 days before arrival (09:00), at least 24 h after the question
  *   - booked 6 h – 3 days    → 6 h after the question
- *   - booked < 6 h ahead     → none (the no-phone alert covers it)
+ *   - booked < 6 h ahead     → none
  * Never at or after check-in. Quiet hours are the caller's job.
  */
 export function reminderDueAt(args: { bookingTime: string; arrival: string; askedAt: string }): Date | null {
@@ -162,24 +162,6 @@ export function reminderDueAt(args: { bookingTime: string; arrival: string; aske
     due = Math.max(pragueTime(addDays(args.arrival, -3), 9).getTime(), asked + DAY);
   }
   return due < checkIn ? new Date(due) : null;
-}
-
-/**
- * Telegram the ops group to fetch the number from the extranet: phone still
- * missing, arrival today or tomorrow (Prague), and the guest has had an hour
- * to answer. Guests already in the house are left out.
- */
-export function noPhoneAlertDue(args: {
-  arrival: string;
-  departure: string;
-  askedAt: string | null;
-  now: Date;
-}): boolean {
-  const today = pragueDate(args.now);
-  if (args.arrival < today || args.arrival > addDays(today, 1)) return false;
-  if (args.departure <= today) return false;
-  if (args.askedAt && args.now.getTime() < Date.parse(args.askedAt) + HOUR) return false;
-  return true;
 }
 
 // ─── Normalisation ────────────────────────────────────────────────────────────

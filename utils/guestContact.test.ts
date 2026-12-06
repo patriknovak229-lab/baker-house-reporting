@@ -6,7 +6,6 @@ import {
   guestRepliesAfter,
   isContactAsk,
   isGuestMessagingHour,
-  noPhoneAlertDue,
   normalizePlate,
   pragueTime,
   reminderDueAt,
@@ -143,28 +142,6 @@ describe("isGuestMessagingHour", () => {
     expect(isGuestMessagingHour(new Date("2026-11-17T08:00:00Z"))).toBe(true); // 09:00
     expect(isGuestMessagingHour(new Date("2026-11-17T18:59:00Z"))).toBe(true); // 19:59
     expect(isGuestMessagingHour(new Date("2026-11-17T19:00:00Z"))).toBe(false); // 20:00
-  });
-});
-
-describe("noPhoneAlertDue", () => {
-  const now = new Date("2026-11-19T10:00:00Z");
-  it("arriving today or tomorrow", () => {
-    expect(noPhoneAlertDue({ arrival: "2026-11-20", departure: "2026-11-22", askedAt: null, now })).toBe(true);
-    expect(noPhoneAlertDue({ arrival: "2026-11-21", departure: "2026-11-22", askedAt: null, now })).toBe(false);
-  });
-
-  it("gives a fresh question an hour first", () => {
-    expect(
-      noPhoneAlertDue({ arrival: "2026-11-19", departure: "2026-11-20", askedAt: "2026-11-19T09:30:00Z", now }),
-    ).toBe(false);
-    expect(
-      noPhoneAlertDue({ arrival: "2026-11-19", departure: "2026-11-20", askedAt: "2026-11-19T08:30:00Z", now }),
-    ).toBe(true);
-  });
-
-  it("not for guests already staying, nor once the stay has ended", () => {
-    expect(noPhoneAlertDue({ arrival: "2026-11-18", departure: "2026-11-21", askedAt: null, now })).toBe(false);
-    expect(noPhoneAlertDue({ arrival: "2026-11-17", departure: "2026-11-19", askedAt: null, now })).toBe(false);
   });
 });
 
