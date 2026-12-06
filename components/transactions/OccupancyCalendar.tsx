@@ -10,6 +10,20 @@ import {
 import { effectiveRateType } from "@/utils/rateType";
 import { getEffectiveFlags } from "@/utils/flagUtils";
 import { RESTRICTION_LABEL, RESTRICTION_SHORT, type StayRestriction } from "@/utils/stayRestrictions";
+import {
+  accessDaysForRoom,
+  accessBand,
+  formatMinutes,
+  formatDuration,
+  type AccessDay,
+  type AccessBand,
+} from "@/utils/accessWindows";
+import {
+  EARLY_CHECKIN_TIME,
+  LATE_CHECKOUT_TIME,
+  STANDARD_CHECKIN_TIME,
+  STANDARD_CHECKOUT_TIME,
+} from "@/utils/ratePerks";
 
 interface Props {
   reservations: Reservation[];
@@ -43,7 +57,9 @@ const CATEGORY_STYLES: Record<RoomCategory, { headerBg: string; headerText: stri
 // Non-arrival + blackout are status overlays shown in every mode.
 // "bookings" is different in kind: it recolours the calendar by how many
 // reservations were *made* on each date (a look-back heatmap), not by stay.
-type ColorBy = 'rate' | 'channel' | 'occupancy' | 'bookings';
+// "access" shows, per room and day, the window the apartment is EMPTY (for
+// repairmen etc.) — bigger pills, fewer days (utils/accessWindows.ts).
+type ColorBy = 'rate' | 'channel' | 'occupancy' | 'bookings' | 'access';
 
 // A booking bar's palette: soft fill (f), border (b), text (t), avatar chip (a).
 // Fills sit one step up from the lightest tint so the colour reads at a glance
@@ -93,6 +109,23 @@ const OCC_W = '4.5rem';
 const DAY_MIN_PX = 30;
 const ROW_H = '2.25rem';
 const BAR_H = '1.6rem';
+// Free-access view: two weeks of wide day columns so the time windows read.
+const ACCESS_DAYS = 14;
+const ACCESS_DAY_MIN_PX = 72;
+const ACCESS_ROW_H = '3.25rem';
+const ACCESS_PILL_H = '2.75rem';
+
+// Free-access pills graded by how usable the window is (see accessBand).
+const ACCESS_PAL: Record<AccessBand, { bg: string; bd: string; tx: string }> = {
+  full:     { bg: '#6EE7B7', bd: '#059669', tx: '#064E3B' },
+  long:     { bg: '#D1FAE5', bd: '#34D399', tx: '#065F46' },
+  turnover: { bg: '#FEF3C7', bd: '#F59E0B', tx: '#78350F' },
+  tight:    { bg: '#FEE2E2', bd: '#EF4444', tx: '#7F1D1D' },
+  none:     { bg: '#F3F4F6', bd: '#E5E7EB', tx: '#9CA3AF' },
+};
+// Blackout on a free day: light slate hatching over the green — no guest, but
+// it may be an owner stay, so the operator should check the reason.
+const ACCESS_BLACKOUT_STRIPE = 'repeating-linear-gradient(45deg,rgba(68,68,65,0.16) 0 5px,transparent 5px 10px)';
 
 // ─── Date helpers ─────────────────────────────────────────────────────────────
 
@@ -114,11 +147,11 @@ function nextDay(dateStr: string): string {
   return d.toISOString().slice(0, 10);
 }
 
-function get30DaysFrom(baseStr: string, offset: number): string[] {
+function getDaysFrom(baseStr: string, offset: number, count = 30): string[] {
   const days: string[] = [];
   const base = ymdToUtc(baseStr);
   base.setUTCDate(base.getUTCDate() + offset);
-  for (let i = 0; i < 30; i++) {
+  for (let i = 0; i < count; i++) {
     const d = new Date(base);
     d.setUTCDate(base.getUTCDate() + i);
     days.push(d.toISOString().slice(0, 10));
@@ -336,12 +369,15 @@ export default function OccupancyCalendar({
   // The "Bookings" view looks backward (bookings are made before the stay), so
   // its window ENDS at today+offset; every other view starts at today+offset.
   const isBookings = colorBy === 'bookings';
+  const isAccess = colorBy === 'access';
   const days = useMemo(
     () =>
       monthFilter
         ? getMonthDays(monthFilter)
-        : get30DaysFrom(todayStr, isBookings ? startOffset - 29 : startOffset),
-    [todayStr, startOffset, isBookings, monthFilter],
+        : isAccess
+        ? getDaysFrom(todayStr, startOffset, ACCESS_DAYS)
+        : getDaysFrom(todayStr, isBookings ? startOffset - 29 : startOffset),
+    [todayStr, startOffset, isBookings, isAccess, monthFilter],
   );
   const currentMonth = todayStr.slice(0, 7);
   const parkingResult = useMemo(() => computeParking(reservations), [reservations]);
@@ -350,7 +386,8 @@ export default function OccupancyCalendar({
   const N = days.length;
   const trackCols = `repeat(${N}, minmax(0, 1fr))`;
   const rowCols = `${LABEL_W} minmax(0, 1fr) ${OCC_W}`;
-  const minWidth = `${(N * DAY_MIN_PX) + 48 + 72}px`;
+  const minWidth = `${(N * (isAccess ? ACCESS_DAY_MIN_PX : DAY_MIN_PX)) + 48 + 72}px`;
+  const rowH = isAccess ? ACCESS_ROW_H : ROW_H;
 
   // Booked-room count per day (whole property) — drives the day-header heat and
   // the occupancy colour-by mode. Computed once per render rather than per cell.
@@ -418,6 +455,14 @@ export default function OccupancyCalendar({
     }
     return m;
   }, [reservations, days]);
+
+  // Free-access windows per room — only built while that view is open.
+  const accessByRoom = useMemo(() => {
+    const m: Record<string, AccessDay[]> = {};
+    if (!isAccess) return m;
+    for (const room of ROOMS) m[room] = accessDaysForRoom(reservations, room, days);
+    return m;
+  }, [isAccess, reservations, days]);
 
   // Effective guest flag per reservation (computed once, not per cell).
   const flagByRes = useMemo(() => {
@@ -621,6 +666,14 @@ export default function OccupancyCalendar({
           { label: "50%+", pal: { f: occHeat(60).bg, b: occHeat(60).bd, t: '', a: '' } },
           { label: "70%+", pal: { f: occHeat(75).bg, b: occHeat(75).bd, t: '', a: '' } },
           { label: "80%+", pal: { f: occHeat(85).bg, b: occHeat(85).bd, t: '', a: '' } },
+        ]
+      : colorBy === 'access'
+      ? [
+          { label: "All day", pal: { f: ACCESS_PAL.full.bg, b: ACCESS_PAL.full.bd, t: '', a: '' } },
+          { label: "8h+", pal: { f: ACCESS_PAL.long.bg, b: ACCESS_PAL.long.bd, t: '', a: '' } },
+          { label: "Turnover", pal: { f: ACCESS_PAL.turnover.bg, b: ACCESS_PAL.turnover.bd, t: '', a: '' } },
+          { label: "Tight (< 3h)", pal: { f: ACCESS_PAL.tight.bg, b: ACCESS_PAL.tight.bd, t: '', a: '' } },
+          { label: "Guest in", pal: { f: ACCESS_PAL.none.bg, b: ACCESS_PAL.none.bd, t: '', a: '' } },
         ]
       : [
           { label: "None", pal: { f: MADE_TILE.none.bg, b: MADE_TILE.none.bd, t: '', a: '' } },
@@ -845,12 +898,87 @@ export default function OccupancyCalendar({
     );
   }
 
+  // One day of the free-access view: the window the apartment is empty, graded
+  // by how usable it is. Corner badges say WHY a turnover window is short —
+  // ↓ late checkout (left, pushes the start) / ↑ early check-in (right, pulls
+  // the end) — in the same orange/teal the reservation table uses.
+  function renderAccessPill(room: Room, idx: number, day: AccessDay): ReactNode {
+    const date = days[idx];
+    const isToday = date === todayStr;
+    const band = accessBand(day);
+    const pal = ACCESS_PAL[band];
+    const dateLabel = new Date(date + 'T00:00:00').toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' });
+
+    const parts: string[] = [`${room} · ${dateLabel}`];
+    if (day.free) {
+      parts.push(`free ${formatMinutes(day.free.from)}–${formatMinutes(day.free.to)} (${formatDuration(day.minutes)})`);
+    } else if (day.staying) {
+      parts.push(`guest in all day (${guestName(day.staying) || 'booked'}) — no access`);
+    }
+    if (day.leaving) {
+      parts.push(`${guestName(day.leaving) || 'guest'} leaves ${day.free ? formatMinutes(day.free.from) : ''}${day.lateCheckout ? ' (late checkout)' : ''}`.trim());
+    }
+    if (day.arriving) {
+      parts.push(`${guestName(day.arriving) || 'guest'} arrives ${day.free ? formatMinutes(day.free.to) : ''}${day.earlyCheckIn ? ' (early check-in)' : ''}`.trim());
+    }
+    if (day.blackout) {
+      parts.push(`blackout${day.blackout.blackoutReason ? `: ${day.blackout.blackoutReason}` : ''} — no guest, but check it isn't an owner stay`);
+    }
+
+    const clickRes = day.staying;
+    const clickable = !!(clickRes && onReservationClick);
+
+    return (
+      <div key={date} className="px-0.5" style={{ gridColumn: `${idx + 1} / ${idx + 2}`, gridRow: 1, alignSelf: 'center' }}>
+        <div
+          role={clickable ? 'button' : undefined}
+          tabIndex={clickable ? 0 : undefined}
+          onClick={clickable ? () => onReservationClick!(clickRes!) : undefined}
+          onKeyDown={
+            clickable
+              ? (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onReservationClick!(clickRes!); } }
+              : undefined
+          }
+          title={parts.join(' · ')}
+          className={`relative flex flex-col items-center justify-center rounded-lg leading-tight select-none ${isToday ? 'ring-2 ring-indigo-400' : ''} ${clickable ? 'cursor-pointer hover:ring-2 hover:ring-indigo-400' : ''}`}
+          style={{
+            height: ACCESS_PILL_H,
+            background: pal.bg,
+            backgroundImage: day.blackout ? ACCESS_BLACKOUT_STRIPE : undefined,
+            border: `1px solid ${pal.bd}`,
+            color: pal.tx,
+          }}
+        >
+          {!day.free ? (
+            <span className="text-sm font-medium">—</span>
+          ) : band === 'full' ? (
+            <span className="text-xs font-semibold">All day</span>
+          ) : (
+            <>
+              <span className="text-xs font-semibold tabular-nums">{formatMinutes(day.free.from)}</span>
+              <span className="text-xs font-semibold tabular-nums">–{formatMinutes(day.free.to)}</span>
+            </>
+          )}
+          {day.lateCheckout && day.free && (
+            <span className="absolute top-0.5 left-0.5 inline-flex items-center justify-center rounded-full bg-orange-500 text-white font-bold" style={{ width: 12, height: 12, fontSize: 8 }}>↓</span>
+          )}
+          {day.earlyCheckIn && day.free && (
+            <span className="absolute top-0.5 right-0.5 inline-flex items-center justify-center rounded-full bg-teal-500 text-white font-bold" style={{ width: 12, height: 12, fontSize: 8 }}>↑</span>
+          )}
+          {day.blackout && (
+            <span className="absolute bottom-0.5 right-1 text-[8px] font-bold text-gray-600">BLK</span>
+          )}
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="bg-white rounded-xl border border-gray-200 shadow-sm p-5 mb-6">
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-y-2 mb-4">
         <div className="flex items-center gap-2 min-w-0">
-          <p className="text-sm font-semibold text-gray-700">{isBookings ? 'New bookings' : 'Availability'}</p>
+          <p className="text-sm font-semibold text-gray-700">{isBookings ? 'New bookings' : isAccess ? 'Free access' : 'Availability'}</p>
           <span className="text-xs text-gray-400 truncate">{formatDateRange(days)}</span>
         </div>
 
@@ -873,6 +1001,7 @@ export default function OccupancyCalendar({
               <option value="channel">Channel</option>
               <option value="occupancy">Occupancy</option>
               <option value="bookings">Bookings</option>
+              <option value="access">Free access</option>
             </select>
           </label>
 
@@ -948,8 +1077,8 @@ export default function OccupancyCalendar({
             </button>
           </div>
 
-          {/* Parking toggle — irrelevant to the bookings-pace view */}
-          {!isBookings && (
+          {/* Parking toggle — irrelevant to the bookings-pace + free-access views */}
+          {!isBookings && !isAccess && (
           <button
             onClick={() => setShowParking((v) => !v)}
             className={`px-2 py-1 text-xs font-medium rounded transition-colors ${
@@ -973,7 +1102,13 @@ export default function OccupancyCalendar({
                 <span className="hidden lg:inline">{label}</span>
               </span>
             ))}
-            {!isBookings && (
+            {isAccess && (
+              <span className="flex items-center gap-1.5" title="Blackout — no guest, but check it isn't an owner stay">
+                <span className="inline-block w-3 h-3 rounded" style={{ background: ACCESS_PAL.full.bg, border: `1px solid ${ACCESS_PAL.full.bd}`, backgroundImage: ACCESS_BLACKOUT_STRIPE }} />
+                <span className="hidden lg:inline">Blackout</span>
+              </span>
+            )}
+            {!isBookings && !isAccess && (
               <>
                 <span className="flex items-center gap-1.5" title="Non-arrival">
                   <span className="inline-block w-3 h-3 rounded" style={{ background: NA_PAL.f, border: `1px solid ${NA_PAL.b}`, backgroundImage: NA_STRIPE }} />
@@ -1007,7 +1142,11 @@ export default function OccupancyCalendar({
                 const bookedCount = bookedCountByDate[date] ?? 0;
                 const pct = Math.round((bookedCount / ROOMS.length) * 100);
                 const madeCount = newBookingsByDate[date] ?? 0;
-                const chip = isBookings ? MADE_CHIP[madeBand(madeCount, newBookingStats.max)] : occChip(pct);
+                const chip = isBookings
+                  ? MADE_CHIP[madeBand(madeCount, newBookingStats.max)]
+                  : isAccess
+                  ? { bg: '#F3F4F6', tx: '#374151' }
+                  : occChip(pct);
                 const chipTitle = isBookings
                   ? `${madeCount} booking${madeCount === 1 ? '' : 's'} made`
                   : bookedCount === 0 ? "All rooms free" : `${bookedCount} / ${ROOMS.length} rooms booked`;
@@ -1019,7 +1158,7 @@ export default function OccupancyCalendar({
                       style={{ background: chip.bg, color: chip.tx }}
                       title={chipTitle}
                     >
-                      <div className={`text-center text-xs font-bold leading-none ${isToday ? "underline" : ""}`}>{dayNum}</div>
+                      <div className={`text-center ${isAccess ? "text-sm" : "text-xs"} font-bold leading-none ${isToday ? "underline" : ""}`}>{dayNum}</div>
                       <div className="text-center text-[9px] leading-tight opacity-70">{dayAbbr}</div>
                       <div className="text-center text-[9px] leading-tight opacity-70 h-3">
                         {d.toLocaleString("en-GB", { month: "short" })}
@@ -1105,12 +1244,14 @@ export default function OccupancyCalendar({
 
                 {/* Day-cell rows */}
                 {!isCollapsed && groupRooms.map((room) => (
-                  <div key={room} style={{ display: 'grid', gridTemplateColumns: rowCols, alignItems: 'center', height: ROW_H }}>
+                  <div key={room} style={{ display: 'grid', gridTemplateColumns: rowCols, alignItems: 'center', height: rowH }}>
                     <div className="pr-2 text-xs font-medium text-gray-500 text-right whitespace-nowrap">{room}</div>
 
-                    {/* Track: continuous bars (rate / channel) or per-night tiles (occupancy) */}
-                    <div style={{ display: 'grid', gridTemplateColumns: trackCols, position: 'relative', height: ROW_H }}>
-                      {colorBy === 'occupancy' ? (
+                    {/* Track: continuous bars (rate / channel), per-night tiles (occupancy) or access pills */}
+                    <div style={{ display: 'grid', gridTemplateColumns: trackCols, position: 'relative', height: rowH }}>
+                      {isAccess ? (
+                        (accessByRoom[room] ?? []).map((day, idx) => renderAccessPill(room as Room, idx, day))
+                      ) : colorBy === 'occupancy' ? (
                         occCover(room as Room).map((cover, idx) => renderOccTile(room as Room, idx, cover))
                       ) : (
                         <>
@@ -1143,8 +1284,22 @@ export default function OccupancyCalendar({
             );
           })}
 
+          {isAccess && (
+            <div style={{ display: 'grid', gridTemplateColumns: rowCols }} className="mt-2">
+              <div />
+              <p className="text-[11px] text-gray-500 leading-relaxed">
+                When each apartment is empty. Guests check out at {STANDARD_CHECKOUT_TIME} and check in at {STANDARD_CHECKIN_TIME};{' '}
+                <span className="inline-flex items-center justify-center rounded-full bg-orange-500 text-white font-bold align-middle" style={{ width: 12, height: 12, fontSize: 8 }}>↓</span>{' '}
+                late checkout moves the start to {LATE_CHECKOUT_TIME},{' '}
+                <span className="inline-flex items-center justify-center rounded-full bg-teal-500 text-white font-bold align-middle" style={{ width: 12, height: 12, fontSize: 8 }}>↑</span>{' '}
+                early check-in moves the end to {EARLY_CHECKIN_TIME}{' '}(each booking&apos;s effective rate perks, including overrides).
+                The turnover window is also when cleaners are in.
+              </p>
+            </div>
+          )}
+
           {/* Parking rows */}
-          {showParking && (
+          {!isAccess && showParking && (
             <div className="mt-2 pt-2 border-t border-gray-200">
               {PARKING_SPACES.map((ps) => {
                 const spaceGrid = parkingResult.grid.get(ps.space);

@@ -16,6 +16,9 @@ import type { RateType } from "@/types/reservation";
 /** Fixed policy times, shared with the cleaning app's messaging. */
 export const EARLY_CHECKIN_TIME = "13:30";
 export const LATE_CHECKOUT_TIME = "12:00";
+/** Standard times when no perk applies (the guest-facing policy). */
+export const STANDARD_CHECKIN_TIME = "15:00";
+export const STANDARD_CHECKOUT_TIME = "10:30";
 
 /** Default note for the Weekly-stay welcome gift. */
 export const WINE_TREATMENT_NOTE = "Bottle of wine, weekly stay";
