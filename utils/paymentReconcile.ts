@@ -19,6 +19,7 @@
 
 import type { PaymentStatus } from '@/types/reservation';
 import { getAccessToken } from '@/utils/beds24Auth';
+import { compactInvoiceItems, derivePayment, type Beds24Booking } from '@/utils/beds24Reservations';
 import type { AdditionalPayment } from '@/types/additionalPayment';
 import { readAllAdditionalPayments } from '@/utils/additionalPaymentsStore';
 import { netPaidOnBooking, reservationsOf } from '@/utils/paymentAllocations';
@@ -34,41 +35,60 @@ interface LocalFields {
 }
 
 /**
- * Fetch a single booking's total price from Beds24 by booking ID.
+ * Fetch a single booking from Beds24 by booking ID: its total price and the
+ * amount Beds24 itself already counts as paid (derivePayment — the same rule
+ * the drawer's default status uses: deposit, gateway payment lines for Google,
+ * full price for pre-paid OTAs). A web booking's Stripe checkout lands here,
+ * NOT in AdditionalPayments.
  * Returns null if the booking can't be fetched or has no price.
  */
-async function fetchBookingPrice(bookingId: string | number): Promise<number | null> {
+async function fetchBookingAmounts(
+  bookingId: string | number,
+): Promise<{ price: number; recordedPaid: number } | null> {
   const id = String(bookingId).replace(/^BH-/, '');
   if (!/^\d+$/.test(id)) return null;
 
   try {
     const token = await getAccessToken();
-    const res = await fetch(`${BEDS24_API_BASE}/bookings?id=${id}`, {
+    const res = await fetch(`${BEDS24_API_BASE}/bookings?id=${id}&includeInvoiceItems=true`, {
       headers: { token },
       cache: 'no-store',
     });
     if (!res.ok) return null;
     const json = await res.json();
     const data = json?.data ?? json;
-    const booking = Array.isArray(data) ? data[0] : data;
-    const price = Number(booking?.price);
-    return Number.isFinite(price) && price > 0 ? price : null;
+    const raw = (Array.isArray(data) ? data[0] : data) as Beds24Booking | undefined;
+    if (!raw) return null;
+    const price = Number(raw.price);
+    if (!Number.isFinite(price) || price <= 0) return null;
+    const { amountPaid } = derivePayment(compactInvoiceItems(raw));
+    return { price, recordedPaid: Number.isFinite(amountPaid) ? amountPaid : 0 };
   } catch {
     return null;
   }
 }
 
 /**
- * Decide a payment status from total paid vs booking price.
- *  - paid >= price   → "Paid"
- *  - 0 < paid < price → "Partially Paid"
- *  - paid === 0     → null (don't override; deposit-derived value is fine)
+ * Decide a payment status from what the guest has paid vs the booking price.
+ *  - no paid AdditionalPayments          → null (nothing to overlay)
+ *  - Beds24 alone already covers price   → null (default status is already Paid;
+ *    an extra such as an early check-in link must never downgrade it)
+ *  - links + Beds24-recorded >= price    → "Paid"
+ *  - otherwise                           → "Partially Paid"
  *
+ * Links and the Beds24 amount are added: they are separate money (web
+ * checkout vs payment links). Double counting could only happen if someone
+ * also typed a link payment into Beds24 by hand, and then it errs toward Paid.
  * Allow a 1 Kč rounding tolerance in case Stripe haléř conversion drifts.
  */
-function decideStatus(paidSum: number, bookingPrice: number): PaymentStatus | null {
-  if (paidSum <= 0) return null;
-  if (paidSum + 1 >= bookingPrice) return 'Paid';
+export function decideStatus(
+  linksPaid: number,
+  bookingPrice: number,
+  recordedPaid = 0,
+): PaymentStatus | null {
+  if (linksPaid <= 0) return null;
+  if (recordedPaid + 1 >= bookingPrice) return null;
+  if (linksPaid + recordedPaid + 1 >= bookingPrice) return 'Paid';
   return 'Partially Paid';
 }
 
@@ -84,11 +104,12 @@ function decideStatus(paidSum: number, bookingPrice: number): PaymentStatus | nu
 export async function recomputePaymentOverride(
   reservationNumber: string,
 ): Promise<{ applied: boolean; status: PaymentStatus | null; paidSum: number; bookingPrice: number | null }> {
-  const [allPayments, overrides, bookingPrice] = await Promise.all([
+  const [allPayments, overrides, amounts] = await Promise.all([
     readAllAdditionalPayments(),
     readAllReservationOverrides<LocalFields>(),
-    fetchBookingPrice(reservationNumber),
+    fetchBookingAmounts(reservationNumber),
   ]);
+  const bookingPrice = amounts?.price ?? null;
 
   // Sum net paid (amount minus successful/pending refunds) across all
   // AdditionalPayments for this reservation. A fully-refunded payment
@@ -104,7 +125,7 @@ export async function recomputePaymentOverride(
     return { applied: false, status: null, paidSum, bookingPrice: null };
   }
 
-  const newStatus = decideStatus(paidSum, bookingPrice);
+  const newStatus = decideStatus(paidSum, bookingPrice, amounts?.recordedPaid ?? 0);
   if (newStatus === null) {
     return { applied: false, status: null, paidSum, bookingPrice };
   }

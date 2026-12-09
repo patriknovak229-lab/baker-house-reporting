@@ -187,7 +187,7 @@ function deriveCleaningStatus(departure: string): CleaningStatus {
 // ─── Payment status — derived from Beds24 deposit field ───────────────────────
 // deposit reflects what has been recorded as received in Beds24 (e.g. bank transfer marked paid).
 // PRE-PAID in comments = OTA handled payment; Airbnb always pays out to host.
-function derivePayment(b: Beds24Booking): { paymentStatus: PaymentStatus; amountPaid: number } {
+export function derivePayment(b: Beds24Booking): { paymentStatus: PaymentStatus; amountPaid: number } {
   const price = b.price ?? 0;
   const deposit = b.deposit ?? 0;
 
