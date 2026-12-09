@@ -1275,12 +1275,15 @@ function PaymentStatusControl({
   override,
   onOverride,
   fullyRefunded = false,
+  auto = false,
 }: {
   derived: Reservation["paymentStatus"];
   override: Reservation["paymentStatus"] | null;
   onOverride: (v: Reservation["paymentStatus"] | null) => void;
   /** The whole price went back to the guest: shown as "Refunded" unless overridden. */
   fullyRefunded?: boolean;
+  /** The override was set by the Stripe reconciler, not by a person. */
+  auto?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const effective = override ?? derived;
@@ -1293,7 +1296,15 @@ function PaymentStatusControl({
         ) : (
           <Badge variant={paymentBadgeVariant(effective)}>{effective}</Badge>
         )}
-        {override && (
+        {override && auto && (
+          <span
+            className="text-[10px] text-gray-400 font-medium"
+            title="Set automatically from Stripe payment links + the amount Beds24 records as paid"
+          >
+            auto · Stripe
+          </span>
+        )}
+        {override && !auto && (
           <span className="text-[10px] text-amber-500 font-medium">manual</span>
         )}
         {!open && (
@@ -5798,8 +5809,10 @@ export default function ReservationDrawer({
                   <PaymentStatusControl
                     derived={reservation.paymentStatus}
                     override={reservation.paymentStatusOverride}
-                    onOverride={(v) => onUpdate({ ...reservation, paymentStatusOverride: v })}
+                    // A person picking or clearing a status makes it theirs (no longer auto).
+                    onOverride={(v) => onUpdate({ ...reservation, paymentStatusOverride: v, paymentStatusOverrideAuto: undefined })}
                     fullyRefunded={isFullyRefunded(reservation)}
+                    auto={!!reservation.paymentStatusOverrideAuto}
                   />
                   <div>
                     <p className="text-[11px] text-gray-400 mb-1">Total</p>
@@ -5833,8 +5846,10 @@ export default function ReservationDrawer({
                   <PaymentStatusControl
                     derived={reservation.paymentStatus}
                     override={reservation.paymentStatusOverride}
-                    onOverride={(v) => onUpdate({ ...reservation, paymentStatusOverride: v })}
+                    // A person picking or clearing a status makes it theirs (no longer auto).
+                    onOverride={(v) => onUpdate({ ...reservation, paymentStatusOverride: v, paymentStatusOverrideAuto: undefined })}
                     fullyRefunded={isFullyRefunded(reservation)}
+                    auto={!!reservation.paymentStatusOverrideAuto}
                   />
                   <div>
                     <p className="text-[11px] text-gray-400 mb-0.5">Total Price</p>

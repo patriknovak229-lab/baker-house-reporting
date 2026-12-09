@@ -795,7 +795,7 @@ function ReservationCard({
         <span className="font-medium text-gray-900 text-sm"><PriceCell res={res} align="start" /></span>
         <div className="flex items-center gap-1">
           <PaymentBadge res={res} />
-          {res.paymentStatusOverride && (
+          {res.paymentStatusOverride && !res.paymentStatusOverrideAuto && (
             <span className="text-[10px] text-amber-500">M</span>
           )}
         </div>
@@ -1156,7 +1156,7 @@ export default function ReservationTable({
                     <td className="px-3 py-3 whitespace-nowrap">
                       <div className="flex items-center gap-1">
                         <PaymentBadge res={res} />
-                        {res.paymentStatusOverride && (
+                        {res.paymentStatusOverride && !res.paymentStatusOverrideAuto && (
                           <span className="text-[10px] text-amber-500" title="Manually overridden">M</span>
                         )}
                       </div>

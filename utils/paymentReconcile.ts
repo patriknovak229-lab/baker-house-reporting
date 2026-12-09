@@ -29,6 +29,7 @@ const BEDS24_API_BASE = 'https://beds24.com/api/v2';
 
 interface LocalFields {
   paymentStatusOverride?: PaymentStatus | null;
+  paymentStatusOverrideAuto?: boolean;
   // other fields exist but we don't read/write them here — we only modify the
   // payment override and pass everything else through unchanged.
   [key: string]: unknown;
@@ -97,9 +98,8 @@ export function decideStatus(
  * state. Idempotent — safe to call multiple times. No-op if there are no paid
  * AdditionalPayments for this reservation.
  *
- * Manual override safety: if the existing override is anything other than
- * undefined / null / "Unpaid", we don't touch it (assumption: human set it
- * deliberately, e.g. "Refunded" after a chargeback).
+ * Manual override safety: see nextOverrideAction — only our own (auto-tagged)
+ * override, an empty one or a stale "Unpaid" is ever replaced.
  */
 export async function recomputePaymentOverride(
   reservationNumber: string,
@@ -126,31 +126,50 @@ export async function recomputePaymentOverride(
   }
 
   const newStatus = decideStatus(paidSum, bookingPrice, amounts?.recordedPaid ?? 0);
-  if (newStatus === null) {
-    return { applied: false, status: null, paidSum, bookingPrice };
-  }
-
-  // Manual override safety
   const current = overrides[reservationNumber] ?? {};
-  const currentOverride = current.paymentStatusOverride;
-  const isManualOverride =
-    currentOverride !== undefined &&
-    currentOverride !== null &&
-    currentOverride !== 'Unpaid' &&
-    currentOverride !== newStatus;
-  if (isManualOverride) {
-    return { applied: false, status: currentOverride, paidSum, bookingPrice };
+  const action = nextOverrideAction(
+    current.paymentStatusOverride ?? null,
+    current.paymentStatusOverrideAuto === true,
+    newStatus,
+  );
+
+  if (action === 'keep') {
+    return { applied: false, status: current.paymentStatusOverride ?? null, paidSum, bookingPrice };
   }
 
-  // Already in sync
-  if (currentOverride === newStatus) {
-    return { applied: false, status: newStatus, paidSum, bookingPrice };
+  const next: LocalFields = { ...current };
+  if (action === 'clear') {
+    delete next.paymentStatusOverride;
+    delete next.paymentStatusOverrideAuto;
+  } else {
+    next.paymentStatusOverride = newStatus;
+    next.paymentStatusOverrideAuto = true;
   }
-
-  overrides[reservationNumber] = { ...current, paymentStatusOverride: newStatus };
+  overrides[reservationNumber] = next;
   await writeAllReservationOverrides(overrides);
 
-  return { applied: true, status: newStatus, paidSum, bookingPrice };
+  return { applied: true, status: action === 'clear' ? null : newStatus, paidSum, bookingPrice };
+}
+
+/**
+ * What to do with the stored override, given the status the payments call for.
+ *  - a person's override (not auto, and not "Unpaid") is never touched — they
+ *    may have refunded off-platform, recorded a chargeback, etc.
+ *  - our own earlier (auto) override is corrected, or cleared when the default
+ *    Beds24-derived status is right again (newStatus null)
+ *  - nothing stored, or a stale "Unpaid" → write ours
+ * Overrides written before fdc8bff carry no auto tag and count as a person's.
+ */
+export function nextOverrideAction(
+  currentOverride: PaymentStatus | null,
+  currentIsAuto: boolean,
+  newStatus: PaymentStatus | null,
+): 'keep' | 'write' | 'clear' {
+  const replaceable = currentOverride === null || currentOverride === 'Unpaid' || currentIsAuto;
+  if (!replaceable) return 'keep';
+  if (newStatus === null) return currentIsAuto ? 'clear' : 'keep';
+  if (currentOverride === newStatus && currentIsAuto) return 'keep';
+  return 'write';
 }
 
 /**

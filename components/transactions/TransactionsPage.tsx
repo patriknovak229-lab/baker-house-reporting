@@ -67,6 +67,7 @@ type LocalFields = {
   additionalEmail?: string;
   phone?: string;
   paymentStatusOverride?: PaymentStatus | null;
+  paymentStatusOverrideAuto?: boolean;
   notes?: string;
   manualFlagOverrides?: Partial<Record<CustomerFlag, boolean>>;
   ratingStatus?: RatingStatus;
@@ -98,6 +99,8 @@ function extractLocalFields(r: Reservation): LocalFields {
   if (r.additionalEmail) local.additionalEmail = r.additionalEmail;
   if (r.phone) local.phone = r.phone;
   if (r.paymentStatusOverride !== null) local.paymentStatusOverride = r.paymentStatusOverride;
+  // Kept so saving any other field doesn't turn the reconciler's status into a "manual" one.
+  if (r.paymentStatusOverride && r.paymentStatusOverrideAuto) local.paymentStatusOverrideAuto = true;
   if (r.notes) local.notes = r.notes;
   if (Object.keys(r.manualFlagOverrides).length > 0) local.manualFlagOverrides = r.manualFlagOverrides;
   if (r.ratingStatus !== "none") local.ratingStatus = r.ratingStatus;

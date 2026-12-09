@@ -598,6 +598,9 @@ export interface Reservation {
   // Locally managed (editable)
   additionalEmail: string; // guest-provided email (Beds24 email is usually OTA conduit)
   paymentStatusOverride: PaymentStatus | null; // manual override; null = use derived value
+  /** true = the override was written by the Stripe reconciler (utils/paymentReconcile),
+   *  not an operator: shown as "auto" and the reconciler may correct or clear it. */
+  paymentStatusOverrideAuto?: boolean;
   notes: string;
   // Flag overrides: true = force on, false = force off, missing key = follow auto rule
   manualFlagOverrides: Partial<Record<CustomerFlag, boolean>>;
