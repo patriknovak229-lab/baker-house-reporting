@@ -11,6 +11,7 @@
  * Reads its own data from /api/corporate/*; the Beds24 reservations needed
  * for the availability preview are fetched by the wizard only when opened.
  */
+import Link from 'next/link';
 import { useCallback, useEffect, useState } from 'react';
 import type { Role } from '@/utils/roles';
 import { canMutate } from '@/utils/roles';
@@ -102,6 +103,13 @@ export default function CorporatePage({ role }: { role?: Role }) {
           </p>
         </div>
         <div className="flex items-center gap-2">
+          <Link
+            href="/capacity"
+            title="Shared link for agencies: free apartments per room type, next 90 nights, no prices"
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-md bg-white border border-gray-200 text-gray-600 text-sm font-medium hover:bg-gray-50 shadow-sm"
+          >
+            Client capacity link
+          </Link>
           <button
             onClick={() => void loadList()}
             disabled={loading}
