@@ -3,12 +3,13 @@
  * preview or a saved agreement, POST it, and hand the browser the file.
  */
 import type { OfferInput } from '@/utils/corporateOfferHtml';
-import { countsTowardsAgreement, type AgreementDetail } from '@/utils/corporateShared';
+import { countsTowardsAgreement, type AgreementDetail, type ScheduledAgreement } from '@/utils/corporateShared';
 
 /** What the client sends — the server adds number, dates and validity. */
 export type OfferPayload = Omit<OfferInput, 'offerNumber' | 'issuedOn' | 'validUntil'>;
 
-export function offerFromAgreement(a: AgreementDetail): OfferPayload {
+/** Only for an agreement with a schedule — a client-only one has nothing to offer yet. */
+export function offerFromAgreement(a: ScheduledAgreement<AgreementDetail>): OfferPayload {
   return {
     companyName: a.companyName,
     companyAddress: a.companyAddress,

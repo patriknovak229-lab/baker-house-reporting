@@ -5,7 +5,7 @@
  * Converts between the row shape (numeric → string, timestamps → Date) and the
  * DTOs in utils/corporateShared.ts that the API and the client speak.
  */
-import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { db } from '@/lib/db';
 import { corporateAgreements, corporateStays } from '@/lib/db/schema';
 import type {
@@ -21,6 +21,7 @@ import {
   type CorporateAgreement,
   type CorporateStay,
 } from '@/utils/corporateShared';
+import type { ClientInput, MaterialisedStay, ScheduleInput } from '@/utils/corporateInput';
 
 // ─── Ids ─────────────────────────────────────────────────────────────────────
 
@@ -108,6 +109,64 @@ export function stayRowToDto(r: CorporateStayRow): CorporateStay {
 
 // ─── Agreements ──────────────────────────────────────────────────────────────
 
+/** Agreement columns that describe the client (company, billing, people). */
+export function clientInputToRow(input: ClientInput) {
+  return {
+    companyName: input.companyName,
+    companyAddress: input.companyAddress,
+    ico: input.ico,
+    vatNumber: input.vatNumber,
+    billingEmail: input.billingEmail,
+    billingCadence: input.billingCadence,
+    repName: input.repName,
+    repPhone: input.repPhone,
+    repEmail: input.repEmail,
+    guestFirstName: input.guestFirstName,
+    guestLastName: input.guestLastName,
+    guestPhone: input.guestPhone,
+    guestEmail: input.guestEmail,
+    adults: input.adults,
+    children: input.children,
+    nationality: input.nationality,
+    commissionPercent: String(input.commissionPercent),
+    notes: input.notes,
+  } satisfies Partial<CorporateAgreementInsert>;
+}
+
+/** Agreement columns that describe the schedule (rooms, nights, pricing). */
+export function scheduleInputToRow(input: ScheduleInput) {
+  return {
+    roomIds: input.roomIds,
+    preferredRoomId: input.preferredRoomId,
+    startDate: input.startDate,
+    endDate: input.endDate,
+    nightWeekdays: input.nightWeekdays,
+    pricingMode: input.pricingMode,
+    flatNightPriceCzk: czkToDb(input.flatNightPriceCzk),
+    discountPercent: String(input.discountPercent),
+  } satisfies Partial<CorporateAgreementInsert>;
+}
+
+export function materialisedToStayRows(agreementId: string, stays: MaterialisedStay[]): CorporateStayInsert[] {
+  return stays.map((s) => ({
+    id: stayIdFor(agreementId, s.seq),
+    agreementId,
+    seq: s.seq,
+    arrival: s.arrival,
+    departure: s.departure,
+    nights: s.nights,
+    roomId: s.roomId,
+    guestFirstName: s.guestFirstName,
+    guestLastName: s.guestLastName,
+    guestPhone: s.guestPhone,
+    guestEmail: s.guestEmail,
+    listPriceCzk: czkToDb(s.listPriceCzk),
+    priceCzk: czkToDb(s.priceCzk),
+    priceSource: s.priceSource,
+    status: s.status,
+  }));
+}
+
 /**
  * Save an agreement and its generated stays together. neon-http has no
  * session transactions, but `db.batch` runs its statements in one, so a
@@ -125,6 +184,28 @@ export async function insertAgreementWithStays(
     db.insert(corporateAgreements).values(agreement),
     db.insert(corporateStays).values(stays),
   ]);
+}
+
+/**
+ * Give a CLIENT-ONLY agreement its schedule and stays, once. The update only
+ * matches while start_date is still null, and the stays' unique
+ * (agreement, seq) index makes a second concurrent call fail its insert — in
+ * one db.batch transaction, so neither half lands alone. Returns false when
+ * the agreement already had a schedule (nothing written).
+ */
+export async function setAgreementSchedule(
+  id: string,
+  agreementPatch: Partial<CorporateAgreementInsert>,
+  stays: CorporateStayInsert[],
+): Promise<boolean> {
+  const update = db
+    .update(corporateAgreements)
+    .set({ ...agreementPatch, updatedAt: sql`now()` })
+    .where(and(eq(corporateAgreements.id, id), isNull(corporateAgreements.startDate)))
+    .returning({ id: corporateAgreements.id });
+  if (stays.length === 0) return (await update).length > 0;
+  const [updated] = await db.batch([update, db.insert(corporateStays).values(stays)]);
+  return updated.length > 0;
 }
 
 /** Every agreement, newest first, each with its stay roll-up. */

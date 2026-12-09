@@ -32,7 +32,7 @@ import {
   roomLabel,
 } from '@/utils/corporateBooking';
 import { describeNights } from '@/utils/corporateSchedule';
-import { formatCzk, formatStayDate, formatStayRange, type CorporateStay } from '@/utils/corporateShared';
+import { formatCzk, formatStayDate, formatStayRange, hasSchedule, type CorporateStay } from '@/utils/corporateShared';
 import { getAgreementDetail, recordStayOutcomes, updateAgreement } from '@/data-access/corporate';
 import type { CorporateStayInsert } from '@/lib/db/schema/corporate';
 
@@ -164,7 +164,9 @@ export async function POST(req: NextRequest, ctx: Ctx) {
   const totalCreatedCzk = created.reduce((sum, o) => sum + (stayById.get(o.stayId)?.priceCzk ?? 0), 0);
   const lines = [
     `🏢 <b>Corporate bookings${failed.length > 0 && created.length === 0 ? ' — all failed' : ' created'}</b>`,
-    `${escapeHtml(agreement.companyName)} · ${describeNights(agreement.nightWeekdays)} · ${formatStayDate(agreement.startDate)} → ${formatStayDate(agreement.endDate)}`,
+    hasSchedule(agreement)
+      ? `${escapeHtml(agreement.companyName)} · ${describeNights(agreement.nightWeekdays)} · ${formatStayDate(agreement.startDate)} → ${formatStayDate(agreement.endDate)}`
+      : escapeHtml(agreement.companyName),
     created.length > 0
       ? `✅ ${created.length} created (${formatCzk(totalCreatedCzk)}${
           agreement.commissionPercent > 0 ? `, commission ${agreement.commissionPercent} %` : ''

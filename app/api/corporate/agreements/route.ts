@@ -8,6 +8,10 @@
  *          explicit step (…/[id]/create-bookings), so a saved agreement with
  *          planned stays is always safe to look at.
  *
+ *          `clientOnly: true` saves just the client (company, billing,
+ *          contacts, default guest, commission) with NO schedule and no
+ *          stays; the schedule is added later with …/[id]/schedule.
+ *
  * The server regenerates the schedule from the pattern rather than trusting
  * the client's dates: rows are matched to generated stays by seq, so the
  * client can choose and price a stay but never invent one.
@@ -17,16 +21,17 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { requireAccess } from '@/utils/authGuard';
 import { generateStays } from '@/utils/corporateSchedule';
-import { materialiseStays, parseAgreementInput, parseStayInputs } from '@/utils/corporateInput';
+import { materialiseStays, parseAgreementInput, parseClientInput, parseStayInputs } from '@/utils/corporateInput';
 import {
-  czkToDb,
+  clientInputToRow,
   getAgreementDetail,
   insertAgreementWithStays,
   listAgreements,
+  materialisedToStayRows,
   newAgreementId,
-  stayIdFor,
+  scheduleInputToRow,
 } from '@/data-access/corporate';
-import type { CorporateAgreementInsert, CorporateStayInsert } from '@/lib/db/schema/corporate';
+import type { CorporateAgreementInsert } from '@/lib/db/schema/corporate';
 
 export async function GET() {
   const guard = await requireAccess('corporate', 'view');
@@ -49,6 +54,25 @@ export async function POST(req: NextRequest) {
     body = await req.json();
   } catch {
     return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
+  }
+
+  if ((body as { clientOnly?: unknown } | null)?.clientOnly === true) {
+    const client = parseClientInput(body);
+    if (!client.ok) return NextResponse.json({ error: client.error }, { status: 400 });
+    const id = newAgreementId();
+    try {
+      // roomIds / nightWeekdays are NOT NULL jsonb: [] marks "no schedule yet",
+      // together with null dates and pricing (see hasSchedule()).
+      await insertAgreementWithStays(
+        { id, ...clientInputToRow(client.value), roomIds: [], nightWeekdays: [], status: 'draft', createdBy: guard.email },
+        [],
+      );
+    } catch (err) {
+      console.error('[corporate] insert (client only) failed:', err);
+      return NextResponse.json({ error: err instanceof Error ? err.message : 'Failed to save the client' }, { status: 500 });
+    }
+    const agreement = await getAgreementDetail(id);
+    return NextResponse.json({ agreement }, { status: 201 });
   }
 
   const parsed = parseAgreementInput(body);
@@ -80,52 +104,12 @@ export async function POST(req: NextRequest) {
   const id = newAgreementId();
   const agreementRow: CorporateAgreementInsert = {
     id,
-    companyName: input.companyName,
-    companyAddress: input.companyAddress,
-    ico: input.ico,
-    vatNumber: input.vatNumber,
-    billingEmail: input.billingEmail,
-    billingCadence: input.billingCadence,
-    repName: input.repName,
-    repPhone: input.repPhone,
-    repEmail: input.repEmail,
-    guestFirstName: input.guestFirstName,
-    guestLastName: input.guestLastName,
-    guestPhone: input.guestPhone,
-    guestEmail: input.guestEmail,
-    adults: input.adults,
-    children: input.children,
-    nationality: input.nationality,
-    roomIds: input.roomIds,
-    preferredRoomId: input.preferredRoomId,
-    startDate: input.startDate,
-    endDate: input.endDate,
-    nightWeekdays: input.nightWeekdays,
-    pricingMode: input.pricingMode,
-    flatNightPriceCzk: czkToDb(input.flatNightPriceCzk),
-    discountPercent: String(input.discountPercent),
-    commissionPercent: String(input.commissionPercent),
-    notes: input.notes,
+    ...clientInputToRow(input),
+    ...scheduleInputToRow(input),
     status: 'draft',
     createdBy: guard.email,
   };
-  const stayRows: CorporateStayInsert[] = materialised.value.map((s) => ({
-    id: stayIdFor(id, s.seq),
-    agreementId: id,
-    seq: s.seq,
-    arrival: s.arrival,
-    departure: s.departure,
-    nights: s.nights,
-    roomId: s.roomId,
-    guestFirstName: s.guestFirstName,
-    guestLastName: s.guestLastName,
-    guestPhone: s.guestPhone,
-    guestEmail: s.guestEmail,
-    listPriceCzk: czkToDb(s.listPriceCzk),
-    priceCzk: czkToDb(s.priceCzk),
-    priceSource: s.priceSource,
-    status: s.status,
-  }));
+  const stayRows = materialisedToStayRows(id, materialised.value);
 
   try {
     await insertAgreementWithStays(agreementRow, stayRows);

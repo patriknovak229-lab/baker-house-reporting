@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   parseAgreementInput,
   parseAgreementPatch,
+  parseClientInput,
   parseStayInputs,
   parseStayPatch,
   materialiseStays,
@@ -84,6 +85,32 @@ describe('parseAgreementInput', () => {
   it('rejects a non-object body', () => {
     expect(parseAgreementInput(null).ok).toBe(false);
     expect(parseAgreementInput('x').ok).toBe(false);
+  });
+});
+
+describe('parseClientInput (client-only save)', () => {
+  it('accepts a company with no schedule at all', () => {
+    const r = parseClientInput({ companyName: ' MITEA ', ico: '123', billingEmail: 'f@mitea.cz' });
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.value).toMatchObject({ companyName: 'MITEA', ico: '123', billingEmail: 'f@mitea.cz', adults: 1, nationality: 'CZ', commissionPercent: 0 });
+    expect(r.value).not.toHaveProperty('startDate');
+    expect(r.value).not.toHaveProperty('roomIds');
+  });
+
+  it('ignores schedule fields instead of validating them', () => {
+    const r = parseClientInput({ companyName: 'X', startDate: 'nonsense', roomIds: [1] });
+    expect(r.ok).toBe(true);
+  });
+
+  it('still requires a company name and checks commission', () => {
+    expect(parseClientInput({ ico: '1' })).toEqual({ ok: false, error: 'Company name is required' });
+    expect(parseClientInput({ companyName: 'X', commissionPercent: 500 }).ok).toBe(false);
+  });
+
+  it('a full agreement still needs the schedule', () => {
+    const r = parseAgreementInput({ companyName: 'X' });
+    expect(r.ok).toBe(false);
   });
 });
 

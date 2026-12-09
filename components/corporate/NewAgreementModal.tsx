@@ -12,6 +12,14 @@
  *                 optional per-stay guest, include/exclude.
  *   3. Result   — what Beds24 said, stay by stay.
  *
+ * Two shortcuts around that flow:
+ *   • "Save client only" on step 1 saves just the company, billing, contacts
+ *     and default guest — no schedule, no stays — for a client whose stays
+ *     are not known yet.
+ *   • `existing` (a client-only agreement) reopens the same wizard prefilled
+ *     with that client; saving gives it its schedule and stays via
+ *     POST …/agreements/[id]/schedule instead of creating a new agreement.
+ *
  * Availability is advisory: it is computed here from the reservations on the
  * dashboard, exactly like Stay Request. The real guard is Beds24's own
  * availability check when the bookings are created — a stay that looks free
@@ -68,6 +76,31 @@ interface FormState {
   discountPercent: string;
   commissionPercent: string;
   notes: string;
+}
+
+/** Step-1 form prefilled with a saved client; schedule fields keep the defaults. */
+function formFromClient(a: AgreementDetail): FormState {
+  return {
+    ...DEFAULT_FORM,
+    companyName: a.companyName,
+    companyAddress: a.companyAddress ?? '',
+    ico: a.ico ?? '',
+    vatNumber: a.vatNumber ?? '',
+    billingEmail: a.billingEmail ?? '',
+    billingCadence: a.billingCadence,
+    repName: a.repName ?? '',
+    repPhone: a.repPhone ?? '',
+    repEmail: a.repEmail ?? '',
+    guestFirstName: a.guestFirstName ?? '',
+    guestLastName: a.guestLastName ?? '',
+    guestPhone: a.guestPhone ?? '',
+    guestEmail: a.guestEmail ?? '',
+    adults: String(a.adults),
+    children: String(a.children),
+    nationality: a.nationality,
+    commissionPercent: String(a.commissionPercent),
+    notes: a.notes ?? '',
+  };
 }
 
 const DEFAULT_FORM: FormState = {
@@ -193,13 +226,17 @@ function AvailabilityChip({ a }: { a: Availability }) {
 export default function NewAgreementModal({
   onClose,
   onCreated,
+  existing,
 }: {
   onClose: () => void;
   onCreated: (agreement: AgreementDetail) => void;
+  /** A client-only agreement to give its schedule + stays (instead of a new agreement). */
+  existing?: AgreementDetail;
 }) {
   const today = pragueToday();
   const [step, setStep] = useState<Step>('form');
-  const [form, setForm] = useState<FormState>(DEFAULT_FORM);
+  const [form, setForm] = useState<FormState>(() => (existing ? formFromClient(existing) : DEFAULT_FORM));
+  const [savingClient, setSavingClient] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
 
   const [reservations, setReservations] = useState<Reservation[] | null>(null);
@@ -482,7 +519,10 @@ export default function NewAgreementModal({
           };
         }),
       };
-      const res = await fetch('/api/corporate/agreements', {
+      const url = existing
+        ? `/api/corporate/agreements/${encodeURIComponent(existing.id)}/schedule`
+        : '/api/corporate/agreements';
+      const res = await fetch(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
@@ -521,14 +561,59 @@ export default function NewAgreementModal({
     }
   }
 
+  // ── Save the client alone (no schedule, no stays) ──
+  async function saveClientOnly() {
+    if (!form.companyName.trim()) return setFormError('Company name is required');
+    if (toInt(form.adults, 0) < 1) return setFormError('At least one adult');
+    if (commissionPct < 0 || commissionPct > MAX_COMMISSION_PERCENT) {
+      return setFormError(`Commission must be between 0 and ${MAX_COMMISSION_PERCENT} %`);
+    }
+    setFormError(null);
+    setSavingClient(true);
+    try {
+      const res = await fetch('/api/corporate/agreements', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          clientOnly: true,
+          companyName: form.companyName,
+          companyAddress: form.companyAddress,
+          ico: form.ico,
+          vatNumber: form.vatNumber,
+          billingEmail: form.billingEmail,
+          billingCadence: form.billingCadence,
+          repName: form.repName,
+          repPhone: form.repPhone,
+          repEmail: form.repEmail,
+          guestFirstName: form.guestFirstName,
+          guestLastName: form.guestLastName,
+          guestPhone: form.guestPhone,
+          guestEmail: form.guestEmail,
+          adults: toInt(form.adults, 1),
+          children: toInt(form.children, 0),
+          nationality: form.nationality,
+          commissionPercent: commissionPct,
+          notes: form.notes,
+        }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(json.error ?? `HTTP ${res.status}`);
+      onCreated(json.agreement as AgreementDetail);
+    } catch (e) {
+      setFormError((e as Error).message);
+    } finally {
+      setSavingClient(false);
+    }
+  }
+
   // Escape closes (not while saving).
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !saving) onClose();
+      if (e.key === 'Escape' && !saving && !savingClient) onClose();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [onClose, saving]);
+  }, [onClose, saving, savingClient]);
 
   // ─── Render ────────────────────────────────────────────────────────────────
   return (
@@ -538,11 +623,13 @@ export default function NewAgreementModal({
         <div className="px-5 py-4 border-b border-gray-100 flex items-center justify-between gap-3">
           <div>
             <h2 className="text-lg font-semibold text-gray-900">
-              {step === 'form' ? 'New corporate agreement' : step === 'preview' ? 'Preview the stays' : 'Bookings created'}
+              {step === 'form' ? (existing ? `Set up stays — ${existing.companyName}` : 'New corporate agreement') : step === 'preview' ? 'Preview the stays' : 'Bookings created'}
             </h2>
             <p className="text-xs text-gray-500 mt-0.5">
               {step === 'form'
-                ? 'Who is staying, when, in what, and at what price. Nothing is created until you confirm the preview.'
+                ? existing
+                  ? 'The client is filled in from what was saved. Pick the nights, rooms and price — nothing is created until you confirm the preview.'
+                  : 'Who is staying, when, in what, and at what price. Nothing is created until you confirm the preview. Stays not known yet? Save the client only and add them later.'
                 : step === 'preview'
                   ? 'Check every stay, adjust rooms and prices, untick what should not be booked — then create them in Beds24.'
                   : 'Each stay below is now a direct booking in Beds24, or says why not.'}
@@ -798,11 +885,22 @@ export default function NewAgreementModal({
             {formError && <div className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">{formError}</div>}
 
             <div className="flex justify-end gap-2 pt-2 border-t border-gray-100">
-              <button onClick={onClose} className="px-4 py-2 rounded-md text-sm text-gray-600 hover:bg-gray-100">
+              <button onClick={onClose} disabled={savingClient} className="px-4 py-2 rounded-md text-sm text-gray-600 hover:bg-gray-100">
                 Cancel
               </button>
+              {!existing && (
+                <button
+                  onClick={() => void saveClientOnly()}
+                  disabled={savingClient}
+                  title="Save the company, billing and contacts now; set up the nights, rooms and price later from the agreement"
+                  className="px-4 py-2 rounded-md bg-white border border-gray-200 text-gray-700 text-sm font-medium hover:bg-gray-50 disabled:opacity-50"
+                >
+                  {savingClient ? 'Saving…' : 'Save client only'}
+                </button>
+              )}
               <button
                 onClick={() => void goToPreview()}
+                disabled={savingClient}
                 className="px-4 py-2 rounded-md bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-medium shadow-sm"
               >
                 Preview {occurrences && occurrences.length > 0 ? `${occurrences.length} stay${occurrences.length === 1 ? '' : 's'}` : 'stays'} →

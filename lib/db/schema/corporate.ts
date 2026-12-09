@@ -65,15 +65,23 @@ export const corporateAgreements = pgTable(
     children: integer('children').notNull().default(0),
     /** ISO alpha-2, uppercase. Drives `lang` on the Beds24 booking. */
     nationality: text('nationality').notNull().default('CZ'),
-    /** Sellable Beds24 room ids the company accepts, in preference order. */
+    /**
+     * Sellable Beds24 room ids the company accepts, in preference order.
+     * `[]` while the agreement is a client record only (no schedule yet).
+     */
     roomIds: jsonb('room_ids').$type<number[]>().notNull(),
     preferredRoomId: integer('preferred_room_id'),
-    startDate: date('start_date', { mode: 'string' }).notNull(),
+    /**
+     * null = CLIENT ONLY: the company, billing and contacts are saved, the
+     * schedule (and its stays) is added later from the detail panel — see
+     * POST …/agreements/[id]/schedule. start/end/pricing are null together.
+     */
+    startDate: date('start_date', { mode: 'string' }),
     /** Last NIGHT, inclusive — see utils/corporateSchedule.ts. */
-    endDate: date('end_date', { mode: 'string' }).notNull(),
-    /** ISO weekdays 1–7 of the nights slept here. */
+    endDate: date('end_date', { mode: 'string' }),
+    /** ISO weekdays 1–7 of the nights slept here; `[]` while client only. */
     nightWeekdays: jsonb('night_weekdays').$type<number[]>().notNull(),
-    pricingMode: text('pricing_mode').$type<PricingMode>().notNull(),
+    pricingMode: text('pricing_mode').$type<PricingMode>(),
     flatNightPriceCzk: numeric('flat_night_price_czk'),
     discountPercent: numeric('discount_percent').notNull().default('0'),
     /**

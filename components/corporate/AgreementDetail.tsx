@@ -18,6 +18,7 @@ import {
   formatCzk,
   formatStayDate,
   formatStayRange,
+  hasSchedule,
   type AgreementDetail as AgreementDetailDto,
   type BillingCadence,
   type CorporateStay,
@@ -54,6 +55,8 @@ interface Props {
   onChanged: (agreement: AgreementDetailDto) => void;
   onDeleted: () => void;
   onClose: () => void;
+  /** Open the wizard to give a client-only agreement its schedule and stays. */
+  onSetUpStays: () => void;
 }
 
 async function api<T>(url: string, init?: RequestInit): Promise<T> {
@@ -66,7 +69,9 @@ async function api<T>(url: string, init?: RequestInit): Promise<T> {
   return json as T;
 }
 
-export default function AgreementDetail({ agreement, canEdit, onChanged, onDeleted, onClose }: Props) {
+export default function AgreementDetail({ agreement, canEdit, onChanged, onDeleted, onClose, onSetUpStays }: Props) {
+  /** false = client only: company saved, no stay pattern yet. */
+  const scheduled = hasSchedule(agreement);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [editing, setEditing] = useState(false);
@@ -117,6 +122,7 @@ export default function AgreementDetail({ agreement, canEdit, onChanged, onDelet
   const avgNight = pricedNights > 0 ? s.priceCzk / pricedNights : null;
 
   async function downloadOffer() {
+    if (!hasSchedule(agreement)) return;
     await run('offer', () => downloadOfferPdf(offerFromAgreement(agreement), agreement.id));
   }
 
@@ -206,7 +212,11 @@ export default function AgreementDetail({ agreement, canEdit, onChanged, onDelet
   }
 
   async function deleteAgreement() {
-    if (!window.confirm(`Delete the agreement with ${agreement.companyName} and its ${agreement.stays.length} planned stays? Nothing exists in Beds24 yet.`)) return;
+    const what =
+      agreement.stays.length === 0
+        ? `Delete the client ${agreement.companyName}? It has no stays.`
+        : `Delete the agreement with ${agreement.companyName} and its ${agreement.stays.length} planned stays? Nothing exists in Beds24 yet.`;
+    if (!window.confirm(what)) return;
     await run('delete', async () => {
       await api(`/api/corporate/agreements/${encodeURIComponent(agreement.id)}`, { method: 'DELETE' });
       onDeleted();
@@ -223,24 +233,43 @@ export default function AgreementDetail({ agreement, canEdit, onChanged, onDelet
             <AgreementStatusBadge status={agreement.status} />
             <span className="font-mono text-[11px] text-gray-400">{agreement.id}</span>
           </div>
-          <p className="text-sm text-gray-600 mt-1">
-            {describeNights(agreement.nightWeekdays)} · {formatStayDate(agreement.startDate)} → {formatStayDate(agreement.endDate)} ·{' '}
-            {agreement.roomIds.map(roomShortLabel).join(' / ')}
-            {agreement.roomIds.length > 1 && (
-              <span className="text-gray-400"> (prefer {roomShortLabel(agreement.preferredRoomId ?? agreement.roomIds[0])})</span>
-            )}
-          </p>
+          {hasSchedule(agreement) ? (
+            <p className="text-sm text-gray-600 mt-1">
+              {describeNights(agreement.nightWeekdays)} · {formatStayDate(agreement.startDate)} → {formatStayDate(agreement.endDate)} ·{' '}
+              {agreement.roomIds.map(roomShortLabel).join(' / ')}
+              {agreement.roomIds.length > 1 && (
+                <span className="text-gray-400"> (prefer {roomShortLabel(agreement.preferredRoomId ?? agreement.roomIds[0])})</span>
+              )}
+            </p>
+          ) : (
+            <p className="text-sm text-gray-600 mt-1">
+              <span className="rounded-full bg-gray-100 px-2 py-0.5 text-xs font-medium text-gray-600">Client only</span>{' '}
+              No stays yet — set up the nights, rooms and price when the company asks for them.
+            </p>
+          )}
           <p className="text-sm text-gray-600">
             {agreement.pricingMode === 'flat'
-              ? `Flat ${formatCzk(agreement.flatNightPriceCzk ?? 0)} per night`
-              : `Web price${agreement.discountPercent > 0 ? ` minus ${agreement.discountPercent}%` : ''}`}
-            {pct > 0 && ` · ${pct} % commission to the company`}{' '}
-            · {agreement.adults} adult{agreement.adults === 1 ? '' : 's'}
+              ? `Flat ${formatCzk(agreement.flatNightPriceCzk ?? 0)} per night · `
+              : agreement.pricingMode === 'dynamic'
+                ? `Web price${agreement.discountPercent > 0 ? ` minus ${agreement.discountPercent}%` : ''} · `
+                : ''}
+            {pct > 0 && `${pct} % commission to the company · `}
+            {agreement.adults} adult{agreement.adults === 1 ? '' : 's'}
             {agreement.children > 0 ? `, ${agreement.children} child${agreement.children === 1 ? '' : 'ren'}` : ''} · invoiced{' '}
             {BILLING_CADENCE_LABELS[agreement.billingCadence].toLowerCase()}
           </p>
         </div>
         <div className="flex items-center gap-2 flex-wrap">
+          {canEdit && !scheduled && agreement.status !== 'cancelled' && (
+            <button
+              onClick={onSetUpStays}
+              disabled={busy !== null}
+              title="Pick the nights, rooms and price — the stays are previewed before anything is saved"
+              className="px-3 py-2 rounded-md bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-medium disabled:opacity-50 shadow-sm"
+            >
+              Set up stays →
+            </button>
+          )}
           {canEdit && toCreate.length > 0 && agreement.status !== 'cancelled' && (
             <button
               onClick={() => void createBookings()}
@@ -251,7 +280,7 @@ export default function AgreementDetail({ agreement, canEdit, onChanged, onDelet
               {busy === 'create' ? 'Creating…' : `Create ${toCreate.length} booking${toCreate.length === 1 ? '' : 's'} in Beds24`}
             </button>
           )}
-          {billingMissing.length === 0 && (
+          {billingMissing.length === 0 && scheduled && (
             <button
               onClick={() => setShowInvoices((v) => !v)}
               title="Create, schedule and send invoices to the company"
@@ -265,14 +294,14 @@ export default function AgreementDetail({ agreement, canEdit, onChanged, onDelet
               Invoice
             </button>
           )}
-          <button
+          {scheduled && <button
             onClick={() => void downloadOffer()}
             disabled={busy !== null || s.stays - s.skipped - s.cancelled === 0}
             title="PDF offer for the company: dates, apartment types, nights, rate per night, total"
             className="px-3 py-2 rounded-md bg-white border border-emerald-200 text-emerald-700 text-sm font-medium hover:bg-emerald-50 disabled:opacity-50 shadow-sm"
           >
             {busy === 'offer' ? 'Preparing PDF…' : 'Offer PDF'}
-          </button>
+          </button>}
           {canEdit && (
             <button
               onClick={() => setEditing((v) => !v)}
@@ -432,8 +461,8 @@ export default function AgreementDetail({ agreement, canEdit, onChanged, onDelet
         <InvoicePanel agreement={agreement} canEdit={canEdit} onClose={() => setShowInvoices(false)} />
       )}
 
-      {/* ── Stays ── */}
-      <div className="border-t border-gray-100">
+      {/* ── Stays ── (none while client only) */}
+      <div className={`border-t border-gray-100 ${scheduled ? '' : 'hidden'}`}>
         <div className="overflow-x-auto">
           <table className="w-full text-sm">
             <thead className="bg-gray-50 text-[11px] uppercase tracking-wide text-gray-500">

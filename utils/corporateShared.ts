@@ -135,13 +135,17 @@ export interface CorporateAgreement {
   roomIds: number[];
   /** The type to use whenever it is free; null = first of `roomIds`. */
   preferredRoomId: number | null;
-  /** First night the pattern may fall on (YYYY-MM-DD). */
-  startDate: string;
-  /** Last night the pattern may fall on, inclusive (YYYY-MM-DD). */
-  endDate: string;
-  /** ISO weekdays (1–7) of the nights the guest sleeps here. */
+  /**
+   * First night the pattern may fall on (YYYY-MM-DD). null = client only: the
+   * company is saved, the schedule and stays come later (see hasSchedule).
+   */
+  startDate: string | null;
+  /** Last night the pattern may fall on, inclusive (YYYY-MM-DD); null = client only. */
+  endDate: string | null;
+  /** ISO weekdays (1–7) of the nights the guest sleeps here; [] = client only. */
   nightWeekdays: number[];
-  pricingMode: PricingMode;
+  /** null = client only. */
+  pricingMode: PricingMode | null;
   flatNightPriceCzk: number | null;
   /** Percent off the web price in dynamic mode; ignored for flat. */
   discountPercent: number;
@@ -214,6 +218,22 @@ export interface AgreementListItem extends CorporateAgreement {
 export interface AgreementDetail extends CorporateAgreement {
   stays: CorporateStay[];
   summary: AgreementSummary;
+}
+
+/** A schedule-bearing agreement: dates, nights and pricing are all set. */
+export type ScheduledAgreement<T extends CorporateAgreement = CorporateAgreement> = T & {
+  startDate: string;
+  endDate: string;
+  pricingMode: PricingMode;
+};
+
+/**
+ * False for a CLIENT-ONLY agreement — company, billing and contacts saved
+ * with no stay pattern yet. Its schedule is added once, later, through
+ * POST /api/corporate/agreements/[id]/schedule; until then it has no stays.
+ */
+export function hasSchedule<T extends CorporateAgreement>(a: T): a is ScheduledAgreement<T> {
+  return a.startDate !== null && a.endDate !== null && a.pricingMode !== null;
 }
 
 /** Stays that still represent a (wanted) stay — everything but skipped and cancelled. */

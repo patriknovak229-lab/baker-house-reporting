@@ -49,7 +49,12 @@ function intList(v: unknown): number[] | null {
 
 // ─── Agreement ───────────────────────────────────────────────────────────────
 
-export interface AgreementInput {
+/**
+ * The client half of an agreement — who the company is, how it is billed,
+ * who to call and who sleeps here by default. Enough to save on its own as a
+ * CLIENT-ONLY agreement, with the stays added later (see ScheduleInput).
+ */
+export interface ClientInput {
   companyName: string;
   companyAddress: string | null;
   ico: string | null;
@@ -66,6 +71,12 @@ export interface AgreementInput {
   adults: number;
   children: number;
   nationality: string;
+  commissionPercent: number;
+  notes: string | null;
+}
+
+/** The schedule half: rooms, night pattern, pricing. Fixed once saved. */
+export interface ScheduleInput {
   roomIds: number[];
   preferredRoomId: number | null;
   startDate: string;
@@ -74,9 +85,9 @@ export interface AgreementInput {
   pricingMode: PricingMode;
   flatNightPriceCzk: number | null;
   discountPercent: number;
-  commissionPercent: number;
-  notes: string | null;
 }
+
+export type AgreementInput = ClientInput & ScheduleInput;
 
 /**
  * Commission / rebate % — 0 when blank, two decimals, 0 … MAX_COMMISSION_PERCENT.
@@ -91,7 +102,7 @@ export function parseCommissionPercent(v: unknown): ParseResult<number> {
   return { ok: true, value: Math.round(n * 100) / 100 };
 }
 
-export function parseAgreementInput(body: unknown): ParseResult<AgreementInput> {
+export function parseClientInput(body: unknown): ParseResult<ClientInput> {
   if (!body || typeof body !== 'object') return fail('Request body must be an object');
   const b = body as Record<string, unknown>;
 
@@ -111,6 +122,38 @@ export function parseAgreementInput(body: unknown): ParseResult<AgreementInput> 
   if (nationality.length !== 2 || !isValidCountryCode(nationality)) {
     return fail('Nationality must be a 2-letter ISO country code');
   }
+
+  const commission = parseCommissionPercent(b.commissionPercent);
+  if (!commission.ok) return commission;
+
+  return {
+    ok: true,
+    value: {
+      companyName,
+      companyAddress: optStr(b.companyAddress),
+      ico: optStr(b.ico, 32),
+      vatNumber: optStr(b.vatNumber, 32),
+      billingEmail: optStr(b.billingEmail, 200),
+      billingCadence: cadence,
+      repName: optStr(b.repName, 200),
+      repPhone: optStr(b.repPhone, 50),
+      repEmail: optStr(b.repEmail, 200),
+      guestFirstName: optStr(b.guestFirstName, 100),
+      guestLastName: optStr(b.guestLastName, 100),
+      guestPhone: optStr(b.guestPhone, 50),
+      guestEmail: optStr(b.guestEmail, 200),
+      adults,
+      children,
+      nationality,
+      commissionPercent: commission.value,
+      notes: optStr(b.notes, 2000),
+    },
+  };
+}
+
+export function parseScheduleInput(body: unknown): ParseResult<ScheduleInput> {
+  if (!body || typeof body !== 'object') return fail('Request body must be an object');
+  const b = body as Record<string, unknown>;
 
   const roomIds = intList(b.roomIds);
   if (!roomIds || roomIds.length === 0) return fail('Pick at least one suitable room type');
@@ -140,28 +183,9 @@ export function parseAgreementInput(body: unknown): ParseResult<AgreementInput> 
   const discountPercent = optNum(b.discountPercent) ?? 0;
   if (discountPercent < 0 || discountPercent > 100) return fail('Discount must be between 0 and 100 percent');
 
-  const commission = parseCommissionPercent(b.commissionPercent);
-  if (!commission.ok) return commission;
-
   return {
     ok: true,
     value: {
-      companyName,
-      companyAddress: optStr(b.companyAddress),
-      ico: optStr(b.ico, 32),
-      vatNumber: optStr(b.vatNumber, 32),
-      billingEmail: optStr(b.billingEmail, 200),
-      billingCadence: cadence,
-      repName: optStr(b.repName, 200),
-      repPhone: optStr(b.repPhone, 50),
-      repEmail: optStr(b.repEmail, 200),
-      guestFirstName: optStr(b.guestFirstName, 100),
-      guestLastName: optStr(b.guestLastName, 100),
-      guestPhone: optStr(b.guestPhone, 50),
-      guestEmail: optStr(b.guestEmail, 200),
-      adults,
-      children,
-      nationality,
       roomIds,
       preferredRoomId,
       startDate,
@@ -170,10 +194,17 @@ export function parseAgreementInput(body: unknown): ParseResult<AgreementInput> 
       pricingMode,
       flatNightPriceCzk: pricingMode === 'flat' ? flatNightPriceCzk : null,
       discountPercent: pricingMode === 'dynamic' ? discountPercent : 0,
-      commissionPercent: commission.value,
-      notes: optStr(b.notes, 2000),
     },
   };
+}
+
+/** A full agreement: the client AND its schedule, validated in that order. */
+export function parseAgreementInput(body: unknown): ParseResult<AgreementInput> {
+  const client = parseClientInput(body);
+  if (!client.ok) return client;
+  const schedule = parseScheduleInput(body);
+  if (!schedule.ok) return schedule;
+  return { ok: true, value: { ...client.value, ...schedule.value } };
 }
 
 /**

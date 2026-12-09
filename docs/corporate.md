@@ -65,6 +65,22 @@ Availability in the preview is advisory. The real guard is Beds24's own
 A stay Beds24 accepts but cannot fit into one unit lands unallocated and the
 existing room-assignment panel resolves it.
 
+### 2a. Client only, stays later
+
+Step 1 has **Save client only**: saves company, billing (IČO, DIČ, address,
+invoice email), contacts, default guest, commission and notes with **no
+schedule and no stays** (`POST /api/corporate/agreements` with
+`clientOnly: true`). Such an agreement has `start_date`, `end_date`,
+`pricing_mode` = null and `room_ids` / `night_weekdays` = `[]`
+(`hasSchedule()` in `utils/corporateShared.ts`; migration
+`0033_corporate_client_only` dropped the NOT NULLs). The list shows it as
+"Client only"; the detail panel hides stays, Offer PDF and Invoice, and shows
+**Set up stays →**, which reopens the wizard prefilled with the client.
+Saving there calls `POST /api/corporate/agreements/[id]/schedule` — allowed
+once, while the agreement still has no schedule and no stays (update guarded
+by `start_date IS NULL`, stays insert in the same `db.batch`). From then on it
+is an ordinary agreement: schedule fixed, bookings created by the usual step.
+
 ## 3. The Beds24 booking (`utils/corporateBooking.ts`)
 
 Posted on the **sellable** room id (VR for the studio types, physical for K.201

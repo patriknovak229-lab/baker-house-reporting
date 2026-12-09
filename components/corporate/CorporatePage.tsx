@@ -19,6 +19,7 @@ import { describeNights } from '@/utils/corporateSchedule';
 import {
   formatCzk,
   formatStayDate,
+  hasSchedule,
   type AgreementDetail as AgreementDetailDto,
   type AgreementListItem,
 } from '@/utils/corporateShared';
@@ -35,6 +36,8 @@ export default function CorporatePage({ role }: { role?: Role }) {
   const [loading, setLoading] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [detail, setDetail] = useState<AgreementDetailDto | null>(null);
+  /** A client-only agreement whose stays are being set up in the wizard. */
+  const [scheduleFor, setScheduleFor] = useState<AgreementDetailDto | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [showNew, setShowNew] = useState(false);
 
@@ -193,6 +196,13 @@ export default function CorporatePage({ role }: { role?: Role }) {
                           {a.repPhone ? ` · ${a.repPhone}` : ''}
                         </div>
                       </td>
+                      {!hasSchedule(a) ? (
+                        <td colSpan={5} className="px-3 py-3 text-xs text-gray-500">
+                          <span className="rounded-full bg-gray-100 px-2 py-0.5 text-gray-600 font-medium">Client only</span>{' '}
+                          no stays yet — open it to set up stays
+                        </td>
+                      ) : (
+                        <>
                       <td className="px-3 py-3 text-gray-700 whitespace-nowrap">
                         <div>{describeNights(a.nightWeekdays)}</div>
                         <div className="text-[11px] text-gray-400">
@@ -229,8 +239,10 @@ export default function CorporatePage({ role }: { role?: Role }) {
                           <div className="text-[11px] font-normal text-amber-600">{s.unpriced} unpriced</div>
                         )}
                       </td>
+                        </>
+                      )}
                       <td className="px-3 py-3 text-xs text-gray-600 whitespace-nowrap">
-                        {a.pricingMode === 'flat'
+                        {!hasSchedule(a) ? null : a.pricingMode === 'flat'
                           ? `Flat ${formatCzk(a.flatNightPriceCzk ?? 0)}/night`
                           : a.discountPercent > 0
                             ? `Web price −${a.discountPercent}%`
@@ -269,6 +281,7 @@ export default function CorporatePage({ role }: { role?: Role }) {
                 void loadList();
               }}
               onClose={() => setSelectedId(null)}
+              onSetUpStays={() => setScheduleFor(detail)}
             />
           ) : null}
         </div>
@@ -279,6 +292,19 @@ export default function CorporatePage({ role }: { role?: Role }) {
           onClose={() => setShowNew(false)}
           onCreated={(a) => {
             setShowNew(false);
+            setDetail(a);
+            setSelectedId(a.id);
+            void loadList();
+          }}
+        />
+      )}
+
+      {scheduleFor && (
+        <NewAgreementModal
+          existing={scheduleFor}
+          onClose={() => setScheduleFor(null)}
+          onCreated={(a) => {
+            setScheduleFor(null);
             setDetail(a);
             setSelectedId(a.id);
             void loadList();

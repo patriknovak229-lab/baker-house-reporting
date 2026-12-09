@@ -232,6 +232,13 @@
       "when": 1796234877315,
       "tag": "0032_gmail_scan_log",
       "breakpoints": true
+    },
+    {
+      "idx": 33,
+      "version": "7",
+      "when": 1796823387314,
+      "tag": "0033_corporate_client_only",
+      "breakpoints": true
     }
   ]
 }

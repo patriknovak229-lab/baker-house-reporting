@@ -778,8 +778,8 @@ function AdhocForm({
   onDone: (msg: string) => Promise<void>;
 }) {
   const s = agreement.summary;
-  const [periodFrom, setPeriodFrom] = useState(s.firstArrival ?? agreement.startDate);
-  const [periodTo, setPeriodTo] = useState(s.lastDeparture ? addDays(s.lastDeparture, -1) : agreement.endDate);
+  const [periodFrom, setPeriodFrom] = useState(s.firstArrival ?? agreement.startDate ?? today);
+  const [periodTo, setPeriodTo] = useState(s.lastDeparture ? addDays(s.lastDeparture, -1) : (agreement.endDate ?? today));
   const [delivery, setDelivery] = useState<Delivery>('send');
   const [scheduleDate, setScheduleDate] = useState(addDays(today, 1));
   const [dueDate, setDueDate] = useState(addDays(today, 14));
