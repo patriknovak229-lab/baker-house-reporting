@@ -71,7 +71,7 @@ import { formatPhoneDisplay } from "@/utils/stringUtils";
 import { useSession } from "next-auth/react";
 import { can, canMutate } from "@/utils/roles";
 import { isGuestNoteDismissed } from "@/utils/guestNote";
-import { nonArrivalBlockReason } from "@/utils/nonArrival";
+import { nonArrivalApartments, nonArrivalBlockReason } from "@/utils/nonArrival";
 import type { Role } from "@/utils/roles";
 import {
   autoRatePerks,
@@ -3696,6 +3696,64 @@ export default function ReservationDrawer({
     }
   }
 
+  // Multi-apartment reservation (Booking.com: one booking per apartment, each
+  // with its own price): the operator picks WHICH apartments didn't come. Each
+  // pick is cancelled + channel-locked under its own booking, and the server
+  // flags it there at its own price (see nonArrivalApartments). The merged row
+  // then splits on the next read, so the drawer closes and the list reloads —
+  // a save from this now-stale merged row could otherwise overwrite the flag
+  // the server just wrote under the master's number.
+  const naApartments = reservation ? nonArrivalApartments(reservation) : null;
+  // The reservation the picker is open for, so it never carries over to another one.
+  const [naPickFor, setNaPickFor] = useState<string | null>(null);
+  const naPickOpen = naPickFor !== null && naPickFor === reservation?.reservationNumber;
+  const [naPicked, setNaPicked] = useState<string[]>([]);
+  const [naPickError, setNaPickError] = useState<string | null>(null);
+
+  async function markApartmentsNonArrival() {
+    if (!reservation || !naApartments || naBusy || naPicked.length === 0) return;
+    const r = reservation;
+    const picked = naApartments.filter((a) => naPicked.includes(a.reservationNumber));
+    const list = picked.map((a) => `${a.room} (${a.reservationNumber}, ${formatCurrency(a.priceCzk)})`).join("\n");
+    const keeps = naApartments.filter((a) => !naPicked.includes(a.reservationNumber));
+    if (
+      !window.confirm(
+        `Mark as non-arrival?\n\n${list}\n\nEach is cancelled in Beds24 and channel-locked so it can be resold, and counted in revenue at its own price until you set the net retained. ${r.firstName} ${r.lastName} stays booked and charged on ${r.channel} — nothing changes on the OTA side.` +
+          (keeps.length > 0 ? `\n\n${keeps.map((a) => a.room).join(" + ")} stay booked as they are.` : ""),
+      )
+    )
+      return;
+    setNaBusy(true);
+    setNaPickError(null);
+    const done: string[] = [];
+    try {
+      for (const a of picked) {
+        const res = await fetch("/api/bookings/non-arrival", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            reservationNumber: a.reservationNumber,
+            apartment: { originalPriceCzk: a.priceCzk, checkOutDate: r.checkOutDate },
+          }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(`${a.room}: ${data?.error ?? `HTTP ${res.status}`}`);
+        done.push(a.room);
+      }
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : "Failed to cancel in Beds24";
+      setNaPickError(done.length > 0 ? `${done.join(" + ")} marked. ${msg}` : msg);
+      setNaBusy(false);
+      if (done.length > 0) onPaymentCreated?.();
+      return;
+    }
+    setNaBusy(false);
+    setNaPickFor(null);
+    setNaPicked([]);
+    onClose();
+    onPaymentCreated?.();
+  }
+
   // Remove the non-arrival flag (overlay only) + its task. Does NOT un-cancel in
   // Beds24 — reinstate the booking manually there if this was a mistake. Once
   // removed it can't be re-marked (the booking is cancelled), hence the confirm.
@@ -6320,6 +6378,62 @@ export default function ReservationDrawer({
                     </span>
                   </div>
                 </div>
+              ) : canEditNonArrival && !nonArrivalBlockReason(reservation) && naApartments ? (
+                naPickOpen ? (
+                  <div className="rounded-lg border border-purple-200 bg-purple-50/60 px-3 py-2.5">
+                    <p className="text-xs font-medium text-purple-800">Which apartments didn&apos;t arrive?</p>
+                    <p className="text-[11px] text-purple-600 mt-0.5">
+                      Each one picked is cancelled in Beds24 on its own booking and resold; the rest stay booked.
+                    </p>
+                    <div className="mt-2 space-y-1">
+                      {naApartments.map((a) => (
+                        <label key={a.reservationNumber} className="flex items-center gap-2 text-sm text-purple-900 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={naPicked.includes(a.reservationNumber)}
+                            onChange={(e) =>
+                              setNaPicked((prev) =>
+                                e.target.checked
+                                  ? [...prev, a.reservationNumber]
+                                  : prev.filter((n) => n !== a.reservationNumber),
+                              )
+                            }
+                            disabled={naBusy}
+                            className="accent-purple-600"
+                          />
+                          <span className="font-medium">{a.room}</span>
+                          <span className="text-[11px] text-purple-500">{a.reservationNumber}</span>
+                          <span className="ml-auto text-xs tabular-nums">{formatCurrency(a.priceCzk)}</span>
+                        </label>
+                      ))}
+                    </div>
+                    {naPickError && <p className="text-[11px] text-red-600 mt-2">{naPickError}</p>}
+                    <div className="mt-2.5 flex items-center gap-2">
+                      <button
+                        onClick={markApartmentsNonArrival}
+                        disabled={naBusy || naPicked.length === 0}
+                        className="px-3 py-1.5 text-xs font-medium text-white bg-purple-600 rounded-lg hover:bg-purple-700 disabled:opacity-50"
+                      >
+                        {naBusy ? "Marking…" : naPicked.length > 0 ? `Mark ${naPicked.length} as non-arrival` : "Mark as non-arrival"}
+                      </button>
+                      <button
+                        onClick={() => { setNaPickFor(null); setNaPicked([]); setNaPickError(null); }}
+                        disabled={naBusy}
+                        className="px-2 py-1.5 text-xs text-purple-700 hover:underline disabled:opacity-50"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <button
+                    onClick={() => { setNaPickFor(reservation.reservationNumber); setNaPicked([]); setNaPickError(null); }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-purple-700 border border-purple-200 rounded-lg hover:bg-purple-50 transition-colors"
+                    title="Some or all of the guests can't come and can't cancel on the OTA — pick the apartments to cancel + lock in Beds24 for resale while still charging"
+                  >
+                    🚨 Mark as non-arrival…
+                  </button>
+                )
               ) : canEditNonArrival && !nonArrivalBlockReason(reservation) ? (
                 <button
                   onClick={markNonArrival}

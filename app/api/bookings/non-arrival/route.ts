@@ -9,7 +9,14 @@
  * (`baker:reservation-overrides`, written client-side via /api/local-state).
  * This endpoint performs ONLY the Beds24 mutation.
  *
- * Body: { reservationNumber: "BH-<id>" }
+ * Body: { reservationNumber: "BH-<id>", apartment?: { originalPriceCzk, checkOutDate } }
+ *
+ * `apartment` = one apartment of a multi-apartment reservation (see
+ * nonArrivalApartments). The flag is then written HERE, under that apartment's
+ * own booking number at its own price, because the drawer only holds the merged
+ * row: once cancelled the apartment leaves the merge and shows as its own row,
+ * which is where the flag must be. The cached booking is flipped to cancelled
+ * too, so the very next read already shows the split.
  * Auth: admin / super only — this mutates a real Beds24 booking.
  * 409 for blackouts and for bookings already cancelled in Beds24 that aren't a
  * non-arrival yet (see utils/nonArrival.ts).
@@ -23,8 +30,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getAccessToken } from "@/utils/beds24Auth";
 import { requireAccess } from "@/utils/authGuard";
-import { nonArrivalBlockReason } from "@/utils/nonArrival";
-import { readAllReservationOverrides } from "@/utils/reservationOverridesStore";
+import { nonArrivalBlockReason, withNonArrivalFlag } from "@/utils/nonArrival";
+import { readAllReservationOverrides, writeAllReservationOverrides } from "@/utils/reservationOverridesStore";
+import { getRedis } from "@/utils/beds24Reservations";
 import type { NonArrival } from "@/types/reservation";
 
 const BEDS24_API_BASE = "https://beds24.com/api/v2";
@@ -32,6 +40,23 @@ const BEDS24_API_BASE = "https://beds24.com/api/v2";
 // Beds24 v2 booking field. "none" = block ALL channel modifications from
 // overriding our local change (UI equivalent: "Allow Channel Modifications = No").
 const LOCK_CHANNEL_UPDATE = "none";
+
+const BOOKINGS_CACHE_KEY = "baker:beds24-bookings-cache";
+
+/** Flip the cached booking to cancelled so the next dashboard read splits it off. */
+async function markCachedCancelled(id: number): Promise<void> {
+  const redis = getRedis();
+  if (!redis) return;
+  try {
+    const cached = await redis.get<Record<string, { status?: string }>>(BOOKINGS_CACHE_KEY);
+    const entry = cached?.[String(id)];
+    if (!cached || !entry || entry.status === "cancelled") return;
+    entry.status = "cancelled";
+    await redis.set(BOOKINGS_CACHE_KEY, cached);
+  } catch {
+    // Best effort — the next Beds24 sync corrects it.
+  }
+}
 
 interface Beds24Booking {
   id: number;
@@ -61,7 +86,7 @@ export async function POST(req: NextRequest) {
   const guard = await requireAccess('transactions', 'change');
   if ("error" in guard) return guard.error;
 
-  let body: { reservationNumber?: string };
+  let body: { reservationNumber?: string; apartment?: { originalPriceCzk?: unknown; checkOutDate?: unknown } };
   try {
     body = await req.json();
   } catch {
@@ -74,6 +99,20 @@ export async function POST(req: NextRequest) {
       { error: `Bad reservation number: ${body.reservationNumber}` },
       { status: 400 },
     );
+  }
+
+  const apartment = body.apartment
+    ? {
+        originalPriceCzk: Number(body.apartment.originalPriceCzk),
+        checkOutDate: String(body.apartment.checkOutDate ?? ""),
+      }
+    : null;
+  if (
+    apartment &&
+    (!Number.isFinite(apartment.originalPriceCzk) || apartment.originalPriceCzk < 0 ||
+      !/^\d{4}-\d{2}-\d{2}$/.test(apartment.checkOutDate))
+  ) {
+    return NextResponse.json({ error: "Bad apartment price or checkout date" }, { status: 400 });
   }
 
   let token: string;
@@ -165,6 +204,33 @@ export async function POST(req: NextRequest) {
     );
   }
 
+  if (apartment) {
+    await markCachedCancelled(bookingId);
+    try {
+      const overrides = await readAllReservationOverrides<{ nonArrival?: NonArrival | null }>();
+      const key = `BH-${bookingId}`;
+      overrides[key] = withNonArrivalFlag(overrides[key], {
+        flaggedAt: new Date().toISOString(),
+        flaggedBy: guard.email,
+        originalPriceCzk: apartment.originalPriceCzk,
+        reservationNumber: key,
+        checkOutDate: apartment.checkOutDate,
+      });
+      await writeAllReservationOverrides(overrides);
+    } catch (err) {
+      // The booking IS cancelled in Beds24 — say so, so the operator can flag it.
+      return NextResponse.json(
+        {
+          error: `Cancelled in Beds24, but saving the non-arrival flag failed: ${
+            err instanceof Error ? err.message : "unknown error"
+          }`,
+          cancelled: true,
+        },
+        { status: 500 },
+      );
+    }
+  }
+
   await sendTelegram(
     [
       `🚨 <b>Non-arrival — booking freed in Beds24</b>`,
@@ -174,5 +240,5 @@ export async function POST(req: NextRequest) {
     ].join("\n"),
   );
 
-  return NextResponse.json({ ok: true, bookingId, status: "cancelled", channelLocked: true });
+  return NextResponse.json({ ok: true, bookingId, status: "cancelled", channelLocked: true, flagged: Boolean(apartment) });
 }
