@@ -43,7 +43,7 @@ import {
   type PricingMode,
   type StayPriceSource,
 } from '@/utils/corporateShared';
-import { Field, RoomTypeOptions, inputCls, roomShortLabel, smallInputCls, splitGuestName } from './ui';
+import { AvailabilityChip, Field, RoomTypeOptions, inputCls, roomShortLabel, smallInputCls, splitGuestName } from './ui';
 import { downloadOfferPdf, type OfferPayload } from './offer';
 import { MAX_COMMISSION_PERCENT, commissionCzk } from '@/utils/corporateCommission';
 
@@ -171,55 +171,6 @@ const toNum = (s: string): number | null => {
   const n = Number(t);
   return Number.isFinite(n) ? n : null;
 };
-
-// ─── Availability chip (logic lives in utils/corporateAvailability.ts) ──────
-
-function AvailabilityChip({ a }: { a: Availability }) {
-  switch (a.kind) {
-    case 'free':
-      return <span className="inline-flex rounded px-1.5 py-0.5 text-[11px] bg-green-100 text-green-800">Free · {a.unit}</span>;
-    case 'shuffle':
-      return (
-        <div className="space-y-0.5">
-          <span
-            className="inline-flex rounded px-1.5 py-0.5 text-[11px] bg-amber-100 text-amber-800"
-            title="Fits only if other not-yet-arrived guests are moved between units of the same type. Beds24 may leave this booking unassigned; the Transactions room panel resolves it."
-          >
-            Needs shuffle · {a.unit} ({a.moves} move{a.moves === 1 ? '' : 's'})
-          </span>
-          {a.alternatives.length > 0 && (
-            <div className="text-[10px] text-green-700 max-w-[240px] whitespace-normal">
-              Free without moves: {describeAlternatives(a.alternatives)}
-            </div>
-          )}
-        </div>
-      );
-    case 'blocked': {
-      const free = a.alternatives.filter((x) => x.moves === 0);
-      const shuffled = a.alternatives.filter((x) => x.moves > 0);
-      return (
-        <div className="space-y-0.5">
-          <span className="inline-flex rounded px-1.5 py-0.5 text-[11px] bg-red-100 text-red-700" title={a.note}>
-            Blocked in agreed types
-          </span>
-          {free.length > 0 ? (
-            <div className="text-[10px] text-green-700 max-w-[240px] whitespace-normal">Vacancy: {describeAlternatives(free)}</div>
-          ) : shuffled.length > 0 ? (
-            <div className="text-[10px] text-amber-700 max-w-[240px] whitespace-normal">
-              Vacancy after a shuffle: {describeAlternatives(shuffled)}
-            </div>
-          ) : (
-            <div className="text-[10px] text-red-600 max-w-[240px] whitespace-normal">No apartment is free for these dates</div>
-          )}
-        </div>
-      );
-    }
-    case 'past':
-      return <span className="inline-flex rounded px-1.5 py-0.5 text-[11px] bg-gray-100 text-gray-500">In the past</span>;
-    default:
-      return <span className="inline-flex rounded px-1.5 py-0.5 text-[11px] bg-gray-100 text-gray-500">—</span>;
-  }
-}
 
 // ─── Component ───────────────────────────────────────────────────────────────
 

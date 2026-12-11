@@ -4,12 +4,23 @@
  */
 import type { OfferInput } from '@/utils/corporateOfferHtml';
 import { countsTowardsAgreement, type AgreementDetail, type ScheduledAgreement } from '@/utils/corporateShared';
+import { addDays } from '@/utils/corporateSchedule';
 
 /** What the client sends — the server adds number, dates and validity. */
 export type OfferPayload = Omit<OfferInput, 'offerNumber' | 'issuedOn' | 'validUntil'>;
 
 /** Only for an agreement with a schedule — a client-only one has nothing to offer yet. */
 export function offerFromAgreement(a: ScheduledAgreement<AgreementDetail>): OfferPayload {
+  const stays = a.stays.filter((s) => countsTowardsAgreement(s.status));
+  // A reservation added later (Add reservation) may fall outside the agreed
+  // period — stretch the period so the offer's dates cover every stay listed.
+  let startDate = a.startDate;
+  let endDate = a.endDate;
+  for (const s of stays) {
+    if (s.arrival < startDate) startDate = s.arrival;
+    const lastNight = addDays(s.departure, -1);
+    if (lastNight > endDate) endDate = lastNight;
+  }
   return {
     companyName: a.companyName,
     companyAddress: a.companyAddress,
@@ -18,8 +29,8 @@ export function offerFromAgreement(a: ScheduledAgreement<AgreementDetail>): Offe
     contactName: a.repName,
     contactPhone: a.repPhone,
     contactEmail: a.repEmail ?? a.billingEmail,
-    startDate: a.startDate,
-    endDate: a.endDate,
+    startDate,
+    endDate,
     nightWeekdays: a.nightWeekdays,
     roomIds: a.roomIds,
     adults: a.adults,
@@ -29,9 +40,7 @@ export function offerFromAgreement(a: ScheduledAgreement<AgreementDetail>): Offe
     discountPercent: a.discountPercent,
     billingCadence: a.billingCadence,
     notes: a.notes,
-    stays: a.stays
-      .filter((s) => countsTowardsAgreement(s.status))
-      .map((s) => ({ seq: s.seq, arrival: s.arrival, departure: s.departure, nights: s.nights, roomId: s.roomId, priceCzk: s.priceCzk })),
+    stays: stays.map((s) => ({ seq: s.seq, arrival: s.arrival, departure: s.departure, nights: s.nights, roomId: s.roomId, priceCzk: s.priceCzk })),
   };
 }
 

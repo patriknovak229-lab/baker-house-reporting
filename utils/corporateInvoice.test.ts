@@ -5,6 +5,7 @@ import {
   corporatePaymentState,
   dayOfMonth,
   dueDateFor,
+  invoiceCoverage,
   issueDateFor,
   lastDayOfMonth,
   missingBillingDetails,
@@ -235,5 +236,52 @@ describe('booking payment state from paid invoices', () => {
       amountPaid: 27518,
     });
     expect(corporatePaymentState(143485, 27518, { paymentStatus: 'Paid', amountPaid: 143485 }).paymentStatus).toBe('Paid');
+  });
+});
+
+describe('invoiceCoverage (reservation added after invoices were set up)', () => {
+  // MITEA-shaped: December issued + paid, January and February scheduled.
+  const inv = (id: string, status: 'scheduled' | 'paid' | 'void', month: string, from: string, to: string, number: string | null = null) => ({
+    id,
+    kind: 'monthly' as const,
+    status,
+    invoiceNumber: number,
+    billedMonth: month,
+    issueDate: '2026-12-18',
+    periodFrom: from,
+    periodTo: to,
+  });
+  const invoices = [
+    inv('dec', 'paid', '2026-12', '2026-12-01', '2026-12-31', 'INV-C2026-001'),
+    inv('jan', 'scheduled', '2027-01', '2027-01-01', '2027-01-31'),
+    inv('feb', 'scheduled', '2027-02', '2027-02-01', '2027-02-28'),
+  ];
+
+  it('puts nights in a scheduled month on that month’s invoice', () => {
+    expect(invoiceCoverage({ arrival: '2027-01-11', departure: '2027-01-14' }, invoices)).toEqual([
+      { from: '2027-01-11', to: '2027-01-13', nights: 3, state: 'scheduled', invoice: invoices[1] },
+    ]);
+  });
+
+  it('flags nights inside an already issued invoice, and splits at month ends', () => {
+    const c = invoiceCoverage({ arrival: '2026-12-30', departure: '2027-01-02' }, invoices);
+    expect(c.map((x) => [x.from, x.to, x.nights, x.state])).toEqual([
+      ['2026-12-30', '2026-12-31', 2, 'invoiced'],
+      ['2027-01-01', '2027-01-01', 1, 'scheduled'],
+    ]);
+  });
+
+  it('groups uncovered nights per month and ignores void invoices', () => {
+    const withVoid = [...invoices, inv('mar-void', 'void', '2027-03', '2027-03-01', '2027-03-31', 'INV-C2027-009')];
+    const c = invoiceCoverage({ arrival: '2027-02-27', departure: '2027-04-03' }, withVoid);
+    expect(c.map((x) => [x.from, x.to, x.nights, x.state])).toEqual([
+      ['2027-02-27', '2027-02-28', 2, 'scheduled'],
+      ['2027-03-01', '2027-03-31', 31, 'none'],
+      ['2027-04-01', '2027-04-02', 2, 'none'],
+    ]);
+  });
+
+  it('returns nothing for an empty stay', () => {
+    expect(invoiceCoverage({ arrival: '2027-01-11', departure: '2027-01-11' }, invoices)).toEqual([]);
   });
 });

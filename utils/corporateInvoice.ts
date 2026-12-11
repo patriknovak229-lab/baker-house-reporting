@@ -402,6 +402,66 @@ export function overlappingInvoice<T extends Pick<CorporateInvoice, 'status' | '
   return existing.find((i) => claimsNights(i.status) && rangesOverlap(i.periodFrom, i.periodTo, periodFrom, periodTo)) ?? null;
 }
 
+// ─── Coverage of one stay ────────────────────────────────────────────────────
+
+/** The invoice fields coverage needs — a full CorporateInvoice fits. */
+export type CoverageInvoice = Pick<
+  CorporateInvoice,
+  'id' | 'kind' | 'status' | 'invoiceNumber' | 'billedMonth' | 'issueDate' | 'periodFrom' | 'periodTo'
+>;
+
+/**
+ * A run of a stay's nights and the invoice that will (or did) bill them.
+ *   scheduled — a scheduled invoice covers them: billed when it is issued,
+ *               provided the stay is booked by then.
+ *   invoiced  — an issued/sent/paid invoice covers the range, but its lines
+ *               were frozen at issue — a stay added afterwards is NOT on it.
+ *   none      — no invoice covers these nights yet.
+ */
+export interface CoverageSegment {
+  /** First night. */
+  from: string;
+  /** Last night, inclusive. */
+  to: string;
+  nights: number;
+  state: 'scheduled' | 'invoiced' | 'none';
+  invoice: CoverageInvoice | null;
+}
+
+/**
+ * Which invoice each night of a stay falls on, as consecutive runs. Used when
+ * a reservation is added to an agreement after its invoices were set up, so
+ * the operator sees straight away whether the regular invoices pick it up.
+ * Uncovered nights are grouped per calendar month (one monthly invoice each).
+ */
+export function invoiceCoverage(
+  stay: { arrival: string; departure: string },
+  invoices: CoverageInvoice[],
+): CoverageSegment[] {
+  const live = invoices.filter((i) => claimsNights(i.status));
+  const out: CoverageSegment[] = [];
+  let currentKey: string | null = null;
+  for (let night = stay.arrival; night < stay.departure; night = addDays(night, 1)) {
+    const inv = live.find((i) => i.periodFrom <= night && night <= i.periodTo) ?? null;
+    const key = inv ? inv.id : `none:${monthOf(night)}`;
+    const last = out[out.length - 1];
+    if (last && key === currentKey) {
+      last.to = night;
+      last.nights += 1;
+      continue;
+    }
+    currentKey = key;
+    out.push({
+      from: night,
+      to: night,
+      nights: 1,
+      state: !inv ? 'none' : inv.status === 'scheduled' ? 'scheduled' : 'invoiced',
+      invoice: inv,
+    });
+  }
+  return out;
+}
+
 // ─── Numbering ───────────────────────────────────────────────────────────────
 
 /**

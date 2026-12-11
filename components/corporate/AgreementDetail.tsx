@@ -3,7 +3,8 @@
  * One agreement, stay by stay.
  *
  * Header: who, what pattern, what price, how invoiced, with inline editing of
- * the contact/billing facts. Body: every generated stay with its Beds24
+ * the contact/billing facts, and "Add reservation" for a stay outside the
+ * pattern on the same terms. Body: every stay with its Beds24
  * status, and the per-stay actions — fill in the guest (pushed to Beds24 once
  * the booking exists), re-price or change the room while still planned, skip,
  * create, retry a failure, cancel a created booking.
@@ -40,6 +41,7 @@ import {
 import { downloadOfferPdf, offerFromAgreement } from './offer';
 import InvoicePanel from './InvoicePanel';
 import CleaningPlanModal from './CleaningPlanModal';
+import AddReservationModal from './AddReservationModal';
 import { missingBillingDetails } from '@/utils/corporateInvoice';
 import {
   MAX_COMMISSION_PERCENT,
@@ -78,6 +80,10 @@ export default function AgreementDetail({ agreement, canEdit, onChanged, onDelet
   const [lastRun, setLastRun] = useState<{ created: number; failed: number } | null>(null);
   const [guestPush, setGuestPush] = useState<{ updated: string[]; failed: { stayId: string; error: string }[] } | null>(null);
   const [showInvoices, setShowInvoices] = useState(false);
+  /** Form the Invoices panel opens on; bumping `invoiceKey` remounts it there. */
+  const [invoiceForm, setInvoiceForm] = useState<'none' | 'monthly'>('none');
+  const [invoiceKey, setInvoiceKey] = useState(0);
+  const [showAddReservation, setShowAddReservation] = useState(false);
   /** Beds24 vs the commission % — read on open, refreshed after every push. */
   const [commission, setCommission] = useState<CommissionSyncResult | null>(null);
   /** Outcome of the last commission write, shown as a banner. */
@@ -280,9 +286,25 @@ export default function AgreementDetail({ agreement, canEdit, onChanged, onDelet
               {busy === 'create' ? 'Creating…' : `Create ${toCreate.length} booking${toCreate.length === 1 ? '' : 's'} in Beds24`}
             </button>
           )}
+          {canEdit && scheduled && agreement.status !== 'cancelled' && (
+            <button
+              onClick={() => setShowAddReservation(true)}
+              disabled={busy !== null}
+              title="Book another stay for this company — same price rule, commission and invoicing as the agreement"
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-full text-sm font-medium shadow-sm border bg-white border-indigo-300 text-indigo-700 hover:bg-indigo-50 disabled:opacity-50"
+            >
+              <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" />
+              </svg>
+              Add reservation
+            </button>
+          )}
           {billingMissing.length === 0 && scheduled && (
             <button
-              onClick={() => setShowInvoices((v) => !v)}
+              onClick={() => {
+                setInvoiceForm('none');
+                setShowInvoices((v) => !v);
+              }}
               title="Create, schedule and send invoices to the company"
               className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-full text-sm font-medium shadow-sm border ${
                 showInvoices ? 'bg-emerald-600 border-emerald-600 text-white' : 'bg-white border-emerald-300 text-emerald-700 hover:bg-emerald-50'
@@ -458,7 +480,31 @@ export default function AgreementDetail({ agreement, canEdit, onChanged, onDelet
       )}
 
       {showInvoices && billingMissing.length === 0 && (
-        <InvoicePanel agreement={agreement} canEdit={canEdit} onClose={() => setShowInvoices(false)} />
+        <InvoicePanel
+          key={invoiceKey}
+          agreement={agreement}
+          canEdit={canEdit}
+          initialForm={invoiceForm}
+          onClose={() => setShowInvoices(false)}
+        />
+      )}
+
+      {showAddReservation && hasSchedule(agreement) && (
+        <AddReservationModal
+          agreement={agreement}
+          canInvoice={billingMissing.length === 0}
+          onClose={() => setShowAddReservation(false)}
+          onAdded={(fresh) => {
+            setLastRun(null);
+            onChanged(fresh);
+          }}
+          onScheduleInvoices={() => {
+            setShowAddReservation(false);
+            setInvoiceForm('monthly');
+            setInvoiceKey((k) => k + 1);
+            setShowInvoices(true);
+          }}
+        />
       )}
 
       {/* ── Stays ── (none while client only) */}

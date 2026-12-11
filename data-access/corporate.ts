@@ -301,6 +301,24 @@ export async function getStays(ids: string[]): Promise<CorporateStay[]> {
   return rows.map(stayRowToDto);
 }
 
+/**
+ * Add one stay to an existing agreement ("Add reservation"). The caller picks
+ * the next seq; the (agreement, seq) unique index refuses it if a concurrent
+ * add took that seq first — see isUniqueViolation.
+ */
+export async function insertStay(row: CorporateStayInsert): Promise<void> {
+  await db.insert(corporateStays).values(row);
+}
+
+/** Postgres unique_violation (23505), wherever the driver nests the code. */
+export function isUniqueViolation(err: unknown): boolean {
+  for (let e: unknown = err, depth = 0; e && typeof e === 'object' && depth < 4; depth++) {
+    if ((e as { code?: unknown }).code === '23505') return true;
+    e = (e as { cause?: unknown }).cause;
+  }
+  return false;
+}
+
 export async function updateStay(
   id: string,
   patch: Partial<CorporateStayInsert>,

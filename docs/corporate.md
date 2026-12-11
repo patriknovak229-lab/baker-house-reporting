@@ -106,8 +106,49 @@ duplicate.
 | Create / Retry | `POST …/[id]/create-bookings { stayIds }` | Needs price > 0. |
 | Cancel a created stay | `POST /api/corporate/stays/[id]/cancel` | Sets `cancelled` on the whole booking group; nights go back on sale. Telegram. |
 | Edit contacts / billing / notes / status | `PATCH /api/corporate/agreements/[id]` | Default-guest (or company name / rep phone) changes are pushed to Beds24 on every created, not-yet-departed stay without its own guest; refusals reported per stay. |
+| Add reservation | `POST /api/corporate/agreements/[id]/stays` | One more stay outside the pattern, same terms — see §4a. |
 | Delete | `DELETE /api/corporate/agreements/[id]` | Only while no stay was ever created. |
 | Offer PDF | `POST /api/corporate/offer-pdf` | Stateless: renders `utils/corporateOfferHtml.ts` (bilingual CZ/EN, invoice branding) via `generatePDF`; listed in `CHROMIUM_ROUTES`. Number `OFF-<yyyymmdd>-<agreement suffix>`, valid 14 days by default. Shows period, nights pattern, apartment types, stays, total nights, **rate per night** (flat rate, or the average with the discount note), guests, invoicing rhythm, the stay table and the total. The detail header also shows the average rate per night. |
+
+### 4a. Add reservation (a stay outside the pattern)
+
+**Add reservation** pill in the agreement header (scheduled agreements, not
+cancelled; a client-only one uses *Set up stays*). For when the company asks
+for something the pattern doesn't produce — extra nights, a colleague in a
+second apartment, an earlier arrival — without a new agreement and the client
+retyped. `components/corporate/AddReservationModal.tsx`.
+
+- **Form**: arrival, departure (checkout morning), room type (the planner's
+  pick among the agreed types until the operator chooses; any sellable type
+  allowed), price, optional guest (empty = the agreement's default guest).
+  Availability chip = the wizard's verdict (advisory). A warning lists any
+  wanted stay of the agreement that shares a night ("a second apartment").
+- **Same terms**: priced by the agreement's rule — flat rate × nights, or the
+  Beds24 web offer (`POST /api/corporate/quote`) − the agreed discount; a typed
+  number that differs is `manual` (`parseAddedStay` in `utils/corporateInput.ts`,
+  tested; price > 0 required). Party size, nationality, commission % and
+  invoice notes come from the agreement.
+- **Saved** as a planned stay with the next seq (`max(seq) + 1`; the unique
+  `(agreement, seq)` index refuses a concurrent duplicate → 409, retry).
+  **Add & create in Beds24** then calls the usual `…/create-bookings
+  { stayIds: [new] }` — same payload builder (marker, Corporate flag,
+  commission), Telegram summary, `fullSync` nudge. **Add as planned** stops
+  after saving; the row's *Create* button books it later. The agreement's
+  pattern dates are left as they were (they describe the original deal); the
+  summary line and the Offer PDF period stretch to cover every stay.
+- **Invoicing**: nothing special — an invoice bills every *created* stay of
+  the agreement whose nights fall in its range, computed at issue. The form
+  (before saving) and the result (after) show per run of nights
+  (`invoiceCoverage` in `utils/corporateInvoice.ts`, tested):
+  ✓ *on the scheduled <month> invoice* · • *no invoice yet* (+ **Schedule the
+  missing invoice →**, which opens Invoices on the monthly form — the new
+  month is listed there because months come from the stays) · ⚠ *already
+  invoiced*: an issued invoice's lines were frozen at issue, so nights of a
+  reservation added afterwards are **not** on it, and the overlap rule stops
+  any other invoice from billing them (open item, see §7).
+- A stay Beds24 refuses stays **Failed** (retry / change room / skip). While a
+  failed or planned stay sits in a scheduled invoice's range, the cron holds
+  that invoice — the result says so.
 
 Every create run and every cancel posts one Telegram summary to the ops group.
 After a create/cancel the UI fires `GET /api/bookings?fullSync=true` so
@@ -251,7 +292,12 @@ the booking's own Beds24 **`commission`** field.
 - Per-stay ("before each arrival") and up-front invoicing as automatic
   schedules — today: ad hoc invoices with a scheduled date.
 - Credit notes (dobropis) for a sent invoice — today: void + a new invoice.
-- Extending or re-patterning an existing agreement (today: new agreement).
+- Re-patterning an existing agreement (today: new agreement). Single extra
+  stays: **Add reservation** (§4a).
+- Billing nights of a reservation added AFTER its month was invoiced (§4a ⚠):
+  the overlap rule blocks a second invoice over an issued range. Needs a
+  supplementary-invoice rule (e.g. bill only nights not on any non-void
+  invoice's frozen lines).
 - A Corporate filter chip in Transactions (badge only for now).
 - Availability hints in the agreement DETAIL for failed stays (the preview has
   them; the detail would need to load `/api/bookings`).

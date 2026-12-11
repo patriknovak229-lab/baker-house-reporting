@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
+  parseAddedStay,
   parseAgreementInput,
   parseAgreementPatch,
   parseClientInput,
@@ -202,5 +203,56 @@ describe('parseAgreementPatch / parseStayPatch', () => {
     expect(parseStayPatch({ roomId: 1 })).toMatchObject({ ok: false });
     expect(parseStayPatch({ status: 'created' })).toMatchObject({ ok: false });
     expect(parseStayPatch({})).toMatchObject({ ok: false });
+  });
+});
+
+describe('parseAddedStay (Add reservation)', () => {
+  const dynamic = { pricingMode: 'dynamic' as const, flatNightPriceCzk: null, discountPercent: 10, roomIds: [679714, 648816], preferredRoomId: 648816 };
+  const flat = { pricingMode: 'flat' as const, flatNightPriceCzk: 1800, discountPercent: 0, roomIds: [679714], preferredRoomId: null };
+
+  it('prices a flat agreement from its nightly rate', () => {
+    const r = parseAddedStay({ arrival: '2027-01-11', departure: '2027-01-14' }, flat);
+    expect(r).toMatchObject({
+      ok: true,
+      value: { nights: 3, roomId: 679714, priceCzk: 5400, priceSource: 'flat', listPriceCzk: null, status: 'planned' },
+    });
+  });
+
+  it('prices a dynamic agreement as the web offer minus the discount, keeping the quote source', () => {
+    const r = parseAddedStay(
+      { arrival: '2027-01-11', departure: '2027-01-13', listPriceCzk: 4000, priceSource: 'offers' },
+      dynamic,
+    );
+    expect(r).toMatchObject({ ok: true, value: { roomId: 648816, priceCzk: 3600, listPriceCzk: 4000, priceSource: 'offers' } });
+  });
+
+  it('marks a typed price that differs from the rule as manual', () => {
+    expect(parseAddedStay({ arrival: '2027-01-11', departure: '2027-01-13', priceCzk: 3000 }, flat)).toMatchObject({
+      ok: true,
+      value: { priceCzk: 3000, priceSource: 'manual' },
+    });
+    // Same number as the rule, but no quote behind it → still the operator's.
+    expect(parseAddedStay({ arrival: '2027-01-11', departure: '2027-01-13', priceCzk: 3600, listPriceCzk: 4000 }, dynamic)).toMatchObject({
+      ok: true,
+      value: { priceSource: 'manual' },
+    });
+  });
+
+  it('accepts any sellable room and keeps guest overrides', () => {
+    const r = parseAddedStay(
+      { arrival: '2027-01-11', departure: '2027-01-12', roomId: 656437, priceCzk: 2500, guestFirstName: ' Petr ', guestLastName: 'Malý' },
+      flat,
+    );
+    expect(r).toMatchObject({ ok: true, value: { roomId: 656437, guestFirstName: 'Petr', guestLastName: 'Malý', guestEmail: null } });
+  });
+
+  it('refuses bad dates, unknown rooms and a missing price', () => {
+    expect(parseAddedStay({ arrival: '2027-01-11', departure: '2027-01-11' }, flat)).toMatchObject({ ok: false });
+    expect(parseAddedStay({ arrival: '2027-02-30', departure: '2027-03-02' }, flat)).toMatchObject({ ok: false });
+    expect(parseAddedStay({ arrival: '2027-01-11', departure: '2027-01-12', roomId: 1 }, flat)).toMatchObject({ ok: false });
+    // Dynamic with no quote and nothing typed → no price → refused.
+    expect(parseAddedStay({ arrival: '2027-01-11', departure: '2027-01-12' }, dynamic)).toMatchObject({ ok: false });
+    expect(parseAddedStay({ arrival: '2027-01-11', departure: '2027-01-12', priceCzk: 0 }, flat)).toMatchObject({ ok: false });
+    expect(parseAddedStay({ arrival: '2027-01-11', departure: '2027-01-12', priceCzk: -5 }, flat)).toMatchObject({ ok: false });
   });
 });

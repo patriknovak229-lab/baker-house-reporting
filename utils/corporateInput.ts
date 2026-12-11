@@ -5,7 +5,14 @@
  */
 import { isValidCountryCode } from './countries';
 import { SELLABLE_UNITS } from './stayRequest';
-import { computeStayPrice, validateSchedule, type StayOccurrence } from './corporateSchedule';
+import {
+  MAX_SCHEDULE_DAYS,
+  computeStayPrice,
+  isYmd,
+  nightsBetween,
+  validateSchedule,
+  type StayOccurrence,
+} from './corporateSchedule';
 import type { BillingCadence, PricingMode, StayPriceSource, StayStatus } from './corporateShared';
 import { MAX_COMMISSION_PERCENT } from './corporateCommission';
 
@@ -405,6 +412,97 @@ export function materialiseStays(
     };
   });
   return { ok: true, value };
+}
+
+/** The agreement terms an added stay is priced and placed by. */
+export interface AddedStayTerms {
+  pricingMode: PricingMode;
+  flatNightPriceCzk: number | null;
+  discountPercent: number;
+  roomIds: number[];
+  preferredRoomId: number | null;
+}
+
+/**
+ * One reservation added to an EXISTING agreement ("Add reservation" in the
+ * detail panel) — dates the operator picks, outside the night pattern.
+ *
+ * It is priced by the agreement's own rule, exactly like a generated stay
+ * (flat rate × nights, or the web offer − the agreed discount; a typed number
+ * that differs is `manual`), and saved as a planned stay of the same
+ * agreement. From there everything else is shared: the Beds24 booking is made
+ * by …/create-bookings (marker, commission %, invoice notes), and invoices
+ * bill every created stay of the agreement whose nights fall in their range.
+ *
+ * A price above 0 is required: a stay cannot be booked without one, and a
+ * scheduled invoice would hold on an unpriced stay in its month.
+ */
+export function parseAddedStay(body: unknown, terms: AddedStayTerms): ParseResult<Omit<MaterialisedStay, 'seq'>> {
+  if (!body || typeof body !== 'object') return fail('Request body must be an object');
+  const b = body as Record<string, unknown>;
+
+  const arrival = optStr(b.arrival, 10) ?? '';
+  const departure = optStr(b.departure, 10) ?? '';
+  if (!isYmd(arrival)) return fail('Arrival must be a valid YYYY-MM-DD date');
+  if (!isYmd(departure)) return fail('Departure must be a valid YYYY-MM-DD date');
+  const nights = nightsBetween(arrival, departure);
+  if (nights <= 0) return fail('Departure must be after arrival');
+  if (nights > MAX_SCHEDULE_DAYS) return fail(`One reservation may cover at most ${MAX_SCHEDULE_DAYS} nights`);
+
+  // Any sellable type — same rule as a generated stay's room select.
+  const roomRaw = optNum(b.roomId);
+  const roomId = roomRaw ?? terms.preferredRoomId ?? terms.roomIds[0] ?? null;
+  if (roomId === null || !SELLABLE_ROOM_IDS.has(roomId)) return fail('Pick a sellable room type');
+
+  const listRaw = optNum(b.listPriceCzk);
+  if (listRaw !== null && listRaw < 0) return fail('The web price cannot be negative');
+  const listPriceCzk = terms.pricingMode === 'dynamic' ? listRaw : null;
+
+  const sourceRaw = optStr(b.priceSource) as StayPriceSource | null;
+  if (sourceRaw !== null && !PRICE_SOURCES.includes(sourceRaw)) return fail('Unknown price source');
+
+  const computed = computeStayPrice({
+    mode: terms.pricingMode,
+    nights,
+    flatNightPriceCzk: terms.flatNightPriceCzk,
+    listPriceCzk,
+    discountPercent: terms.discountPercent,
+  });
+  const typed = optNum(b.priceCzk);
+  if (typed !== null && typed < 0) return fail('Price cannot be negative');
+  const priceCzk = typed !== null ? Math.round(typed) : computed;
+  if (priceCzk === null || priceCzk <= 0) {
+    return fail(
+      terms.pricingMode === 'dynamic'
+        ? 'This reservation needs a price above 0 — get the web price or type one'
+        : 'This reservation needs a price above 0',
+    );
+  }
+
+  // Where the number came from: the agreement's rule, or the operator's hand.
+  let priceSource: StayPriceSource = 'manual';
+  if (priceCzk === computed) {
+    if (terms.pricingMode === 'flat') priceSource = 'flat';
+    else if (sourceRaw === 'offers' || sourceRaw === 'calendar-nominal') priceSource = sourceRaw;
+  }
+
+  return {
+    ok: true,
+    value: {
+      arrival,
+      departure,
+      nights,
+      roomId,
+      guestFirstName: optStr(b.guestFirstName, 100),
+      guestLastName: optStr(b.guestLastName, 100),
+      guestPhone: optStr(b.guestPhone, 50),
+      guestEmail: optStr(b.guestEmail, 200),
+      listPriceCzk,
+      priceCzk,
+      priceSource,
+      status: 'planned',
+    },
+  };
 }
 
 /** Per-stay edits from the detail view. `null` clears a guest override; absent = untouched. */

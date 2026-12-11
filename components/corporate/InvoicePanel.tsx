@@ -55,13 +55,15 @@ interface Props {
   agreement: AgreementDetail;
   canEdit: boolean;
   onClose: () => void;
+  /** Open straight on a form — e.g. "Schedule the missing invoice" after Add reservation. */
+  initialForm?: Form;
 }
 
 type Form = 'none' | 'monthly' | 'adhoc';
 
-export default function InvoicePanel({ agreement, canEdit, onClose }: Props) {
+export default function InvoicePanel({ agreement, canEdit, onClose, initialForm = 'none' }: Props) {
   const [invoices, setInvoices] = useState<CorporateInvoice[] | null>(null);
-  const [form, setForm] = useState<Form>('none');
+  const [form, setForm] = useState<Form>(canEdit ? initialForm : 'none');
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
