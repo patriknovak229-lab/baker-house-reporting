@@ -2061,8 +2061,8 @@ const CATEGORY_CONFIG: Record<IssueCategory, {
     buttonBg: "bg-purple-600 hover:bg-purple-700",
     icon: <span className="font-bold leading-none">!</span>,
   },
-  // Same shape, but for facility/equipment — stays in reporting, never
-  // published to the cleaning app.
+  // Same shape, but for facility/equipment — an Admin task: stays in
+  // reporting, never published to the cleaning app.
   facility: {
     label: "Room Task — facility",
     badgeBg: "bg-slate-500",
@@ -2107,22 +2107,24 @@ const CATEGORY_CONFIG: Record<IssueCategory, {
  * logged classifies itself.
  *
  *   ADMIN      — falls on the operator: invoices, complaints, cancellations,
- *                the generic problem, and the booking actions (non-arrival,
- *                shorten stay) that sit alongside them.
- *   OPERATIONS — room-level work. `special` (cleaners) and the three
- *                guest-timing categories reach the cleaning app; `facility`
- *                is operator-only, marked as such per row so the mistake of
- *                "I logged it and the cleaner never saw it" can't repeat.
+ *                the generic problem, facility/equipment room tasks, and the
+ *                booking actions (non-arrival, shorten stay) that sit
+ *                alongside them.
+ *   OPERATIONS — everything here reaches the cleaning app: `special`
+ *                (cleaners), mid-stay cleaning, early check-in, late checkout.
+ *                `facility` used to sit here too, which is how "I logged it and
+ *                the cleaner never saw it" kept happening — so Operations now
+ *                means "the cleaner sees it", with no exceptions.
  */
 const CATEGORY_KIND: Record<IssueCategory, "admin" | "ops"> = {
   problem: "admin",
   repair: "admin",
+  facility: "admin",
   invoice: "admin",
   // Order matters: KIND_CATEGORIES derives from it, and the FIRST entry of each
   // kind is what a fresh form defaults to. The cleaner-facing room task leads
   // because it is the common case.
   special: "ops",
-  facility: "ops",
   cleaning: "ops",
   earlyCheckin: "ops",
   lateCheckout: "ops",
@@ -2140,6 +2142,22 @@ const KIND_CATEGORIES: Record<"admin" | "ops", IssueCategory[]> = {
   admin: (Object.keys(CATEGORY_KIND) as IssueCategory[]).filter((c) => CATEGORY_KIND[c] === "admin"),
   ops: (Object.keys(CATEGORY_KIND) as IssueCategory[]).filter((c) => CATEGORY_KIND[c] === "ops"),
 };
+
+/** One line under the category pills saying exactly what happens to the task.
+ *  Early/late: the cleaner's fixed Czech line is what an EMPTY note shows, so
+ *  the operator knows a note replaces it (cleaning app, cleaning-schedule.ts). */
+const TASK_HELP: Partial<Record<IssueCategory, string>> = {
+  special: "The assigned cleaner reads this text as written — write it in Czech.",
+  cleaning:
+    "Adds this cleaning to the cleaning app on the date below — the text becomes its note. Deleting the task removes the cleaning; resolving it keeps it.",
+  earlyCheckin: `Shown to the cleaner when someone checks out that same day. Your text replaces the standard "Host přijíždí ve ${EARLY_CHECKIN_TIME}" — write it in Czech with the time, or leave it empty.`,
+  lateCheckout: `Shown to the cleaner of the check-out clean. Your text replaces the standard "Neuklízet před ${LATE_CHECKOUT_TIME}" — write it in Czech with the time, or leave it empty.`,
+  facility: "Stays in this app — the cleaner never sees it. For something a cleaner should do, use Room Task — cleaners under Operations.",
+};
+
+/** Tied to a room, so a multi-apartment reservation asks which apartment —
+ *  every Operations task, plus the Admin-side facility task. */
+const isRoomLevel = (c: IssueCategory) => CATEGORY_KIND[c] === "ops" || c === "facility";
 
 /** Categories where the note IS the task, so free text is required. */
 const TEXT_REQUIRED: ReadonlySet<IssueCategory> = new Set<IssueCategory>([
@@ -2243,9 +2261,9 @@ function TaskBlock({
   const textRequired = TEXT_REQUIRED.has(category);
   const apartments = reservationApartments(reservation);
   const multiApartment = apartments.length > 1;
-  // Every Operations task is room-level, so on a multi-apartment reservation it
-  // can be for one apartment or all of them.
-  const showApartment = multiApartment && CATEGORY_KIND[category] === "ops";
+  // Room-level tasks on a multi-apartment reservation can be for one apartment
+  // or all of them.
+  const showApartment = multiApartment && isRoomLevel(category);
   // A mid-stay cleaning becomes a real cleaning in the cleaning app, so its
   // date must be a night of the stay (utils/cleaningRequestsPublish).
   const badMidStayDate = category === "cleaning" && !isMidStayDate(reservation, date);
@@ -2305,7 +2323,7 @@ function TaskBlock({
                   <div className="flex-1 min-w-0">
                     <p className={`text-xs font-semibold mb-0.5 flex items-center gap-1.5 flex-wrap ${issue.resolved ? "text-gray-400" : "text-gray-500"}`}>
                       {cfg.label}
-                      {kind === "ops" && !issue.resolved && (
+                      {(kind === "ops" || cat === "facility") && !issue.resolved && (
                         <span
                           className={`inline-flex items-center rounded px-1 py-px text-[9px] font-medium uppercase tracking-wide ${
                             CLEANER_FACING.has(cat)
@@ -2326,7 +2344,7 @@ function TaskBlock({
                           {issue.timing === "prep" ? "before arrival" : "during / after stay"}
                         </span>
                       )}
-                      {(issue.apartment || (multiApartment && kind === "ops")) && (
+                      {(issue.apartment || (multiApartment && isRoomLevel(cat))) && (
                         <span
                           className="inline-flex items-center rounded bg-white/70 border border-current/20 px-1 py-px text-[9px] font-semibold tracking-wide text-gray-600"
                           title="Which apartment of this reservation the task is for"
@@ -2428,14 +2446,8 @@ function TaskBlock({
             })}
           </div>
 
-          {kind === "ops" && (
-            <p className="text-[10px] text-gray-400">
-              {category === "cleaning"
-                ? "Adds this cleaning to the cleaning app on the date below — the text becomes its note. Deleting the task removes the cleaning; resolving it keeps it."
-                : CLEANER_FACING.has(category)
-                ? "The assigned cleaner reads this text as written — write it in Czech."
-                : "Stays in this app. The cleaner never sees a facility task."}
-            </p>
+          {TASK_HELP[category] && (
+            <p className="text-[10px] text-gray-400">{TASK_HELP[category]}</p>
           )}
 
           <textarea
@@ -2443,7 +2455,11 @@ function TaskBlock({
             onChange={(e) => setText(e.target.value)}
             rows={2}
             placeholder={
-              kind === "ops"
+              category === "lateCheckout"
+                ? "e.g. Host odjíždí ve 14:00"
+                : category === "earlyCheckin"
+                ? "e.g. Host přijíždí v 11:00"
+                : kind === "ops"
                 ? "e.g. Doplnit minibar · Připravit láhev vína · Navíc ručníky"
                 : "Describe the issue or task…"
             }
