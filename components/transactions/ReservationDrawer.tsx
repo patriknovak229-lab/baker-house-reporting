@@ -83,6 +83,7 @@ import {
 import type { PerkOverrides } from "@/utils/ratePerks";
 import { apartmentRoom, reservationApartments } from "@/utils/reservationApartments";
 import { defaultMidStayDate, isMidStayDate } from "@/utils/midStayCleaning";
+import { carriersForIssue, errandRevealDate, isErrand, isErrandDue, type ErrandsSnapshot } from "@/utils/errands";
 
 /**
  * Best guest address to bill to. Mirrors `sanitizeInvoiceEmail` in
@@ -942,6 +943,9 @@ interface ReservationDrawerProps {
   /** Open a floating form for this booking (Email/WhatsApp/SMS guest, payment link,
    *  voucher). Mounted by TransactionsPage so it outlives the drawer (ReservationForms.tsx). */
   onOpenForm?: (kind: ReservationFormKind, r: Reservation) => void;
+  /** Who is on site today/tomorrow and who got which errand (utils/errands.ts),
+   *  polled by TransactionsPage. Drives the status line on before-arrival tasks. */
+  errands?: ErrandsSnapshot | null;
 }
 
 function SourceLabel({ source, color }: { source: string; color?: string }) {
@@ -2153,24 +2157,75 @@ const TEXT_REQUIRED: ReadonlySet<IssueCategory> = new Set<IssueCategory>([
  * OWN draft state — otherwise typing an operational task would bleed into the
  * admin form and vice versa.
  */
+/**
+ * Where a before-arrival room task (an errand, utils/errands.ts) stands, for
+ * its row: who got it, when it will reach someone, or that nobody is on site.
+ */
+function ErrandStatus({
+  issue,
+  reservation,
+  errands,
+}: {
+  issue: Issue;
+  reservation: Reservation;
+  errands?: ErrandsSnapshot | null;
+}) {
+  const arrival = reservation.checkInDate;
+  const today = errands?.today ?? pragueToday();
+  if (arrival < today) return null;
+  const picked = carriersForIssue(issue.id, errands?.carriers);
+  const names = [...new Set(picked.map((c) => c.cleanerName ?? "a cleaner"))];
+
+  let tone = "text-gray-500";
+  let label: string;
+  if (names.length > 0) {
+    tone = "text-purple-700";
+    label = `→ ${names.join(", ")}`;
+  } else if (!isErrandDue(arrival, today)) {
+    label = `Reaches a cleaner on ${formatDate(errandRevealDate(arrival))}`;
+  } else if (errands && (errands.onSite[arrival]?.length ?? 0) === 0) {
+    tone = "text-rose-600 font-semibold";
+    label = "Nobody has a cleaning that day — assign one, or do it yourself";
+  } else {
+    label = "Goes to a cleaner on site that day";
+  }
+  return (
+    <p className={`text-[11px] mt-0.5 ${tone}`}>
+      Errand on {formatDate(arrival)} · {label}
+    </p>
+  );
+}
+
 function TaskBlock({
   kind,
   reservation,
+  errands,
   onAdd,
   onToggleResolved,
   onDelete,
 }: {
   kind: "admin" | "ops";
   reservation: Reservation;
+  errands?: ErrandsSnapshot | null;
   onAdd: (issue: Issue) => void;
   onToggleResolved: (id: string) => void;
   onDelete: (id: string) => void;
 }) {
   const categories = KIND_CATEGORIES[kind];
+  // Once the guest has arrived there is no "before arrival" left: default to
+  // the next cleaning of the stay instead (and the prep option is disabled).
+  const arrived = reservation.checkInDate < pragueToday();
+  const defaultTiming: "prep" | "after" = arrived ? "after" : "prep";
+  /** A room task's date follows its timing — arrival for an errand, the
+   *  check-out clean otherwise — so the operator never sets one by hand. */
+  const timingDate = (t: "prep" | "after") =>
+    t === "after" ? reservation.checkOutDate : reservation.checkInDate;
+  const initialDate = (cat: IssueCategory) =>
+    cat === "special" ? timingDate(defaultTiming) : defaultIssueDate(cat, reservation);
   const [category, setCategory] = useState<IssueCategory>(categories[0]);
   const [text, setText] = useState("");
-  const [date, setDate] = useState(() => defaultIssueDate(categories[0], reservation));
-  const [timing, setTiming] = useState<"prep" | "after">("prep");
+  const [date, setDate] = useState(() => initialDate(categories[0]));
+  const [timing, setTiming] = useState<"prep" | "after">(defaultTiming);
   // Multi-apartment reservations: which apartment a room task is for, as that
   // apartment's booking number, or "all". null = not chosen yet — the operator
   // has to choose, so towels for one room don't land in all of them by default.
@@ -2204,7 +2259,7 @@ function TaskBlock({
    *  clean exists, in which case the operator moves the date. */
   function pickTiming(next: "prep" | "after") {
     setTiming(next);
-    setDate(next === "after" ? reservation.checkOutDate : reservation.checkInDate);
+    setDate(timingDate(next));
   }
 
   function submit() {
@@ -2221,8 +2276,8 @@ function TaskBlock({
     });
     setText("");
     setCategory(categories[0]);
-    setDate(defaultIssueDate(categories[0], reservation));
-    setTiming("prep");
+    setDate(initialDate(categories[0]));
+    setTiming(defaultTiming);
     setApartment(null);
     setAdding(false);
     setSaved(true);
@@ -2287,9 +2342,13 @@ function TaskBlock({
                         {issue.text}
                       </p>
                     )}
-                    <p className="text-[11px] text-gray-400 mt-0.5">
-                      Actionable: {formatDate(issue.actionableDate)}
-                    </p>
+                    {kind === "ops" && isErrand(issue) ? (
+                      <ErrandStatus issue={issue} reservation={reservation} errands={errands} />
+                    ) : (
+                      <p className="text-[11px] text-gray-400 mt-0.5">
+                        Actionable: {formatDate(issue.actionableDate)}
+                      </p>
+                    )}
                   </div>
                   <div className="flex items-center gap-1 shrink-0">
                     <button
@@ -2352,7 +2411,7 @@ function TaskBlock({
                   type="button"
                   onClick={() => {
                     setCategory(cat);
-                    setDate(defaultIssueDate(cat, reservation));
+                    setDate(cat === "special" ? timingDate(timing) : defaultIssueDate(cat, reservation));
                   }}
                   className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium border transition-colors ${
                     active
@@ -2422,36 +2481,61 @@ function TaskBlock({
               <label className="text-[11px] text-gray-400 block mb-1">When does it need doing?</label>
               <div className="flex gap-1.5">
                 {([
-                  ["prep", "Before arrival", "Goes on the cleaning that readies the room for this guest"],
+                  ["prep", "Before arrival", "An errand on the arrival day"],
                   ["after", "During / after the stay", "Goes on the next cleaning up to check-out"],
-                ] as const).map(([value, label, hint]) => (
-                  <button
-                    key={value}
-                    type="button"
-                    title={hint}
-                    onClick={() => pickTiming(value)}
-                    className={`px-2.5 py-1 rounded-full text-xs font-medium border transition-colors ${
-                      timing === value
-                        ? "bg-purple-600 text-white border-transparent"
-                        : "bg-white text-gray-500 border-gray-200 hover:border-gray-300"
-                    }`}
-                  >
-                    {label}
-                  </button>
-                ))}
+                ] as const).map(([value, label, hint]) => {
+                  const off = value === "prep" && arrived;
+                  return (
+                    <button
+                      key={value}
+                      type="button"
+                      title={off ? "The guest has already arrived" : hint}
+                      disabled={off}
+                      onClick={() => pickTiming(value)}
+                      className={`px-2.5 py-1 rounded-full text-xs font-medium border transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
+                        timing === value
+                          ? "bg-purple-600 text-white border-transparent"
+                          : "bg-white text-gray-500 border-gray-200 hover:border-gray-300"
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  );
+                })}
               </div>
+              {/* Says exactly where the task goes — this replaces a date field
+                  that placement never read. */}
+              <p className="mt-1.5 text-[11px] leading-snug text-purple-800 bg-purple-50 border border-purple-100 rounded px-2 py-1.5">
+                {timing === "prep" ? (
+                  <>
+                    Errand on the arrival day, <b>{formatDate(reservation.checkInDate)}</b>. On{" "}
+                    {formatDate(errandRevealDate(reservation.checkInDate))} it goes to whoever cleans{" "}
+                    {multiApartment ? "the apartment" : reservation.room} that day, otherwise to a cleaner who is on
+                    site for another cleaning. If nobody is, you get an alert on this page.
+                  </>
+                ) : (
+                  <>
+                    Goes on the next cleaning during the stay: a mid-stay clean if there is one, otherwise the
+                    check-out clean on <b>{formatDate(reservation.checkOutDate)}</b>.
+                  </>
+                )}
+              </p>
             </div>
           )}
 
           <div className="flex gap-2">
             <div className="flex-1">
-              <label className="text-[11px] text-gray-400 block mb-1">Actionable date</label>
-              <input
-                type="date"
-                value={date}
-                onChange={(e) => setDate(e.target.value)}
-                className="w-full border border-gray-200 rounded-md px-2.5 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
-              />
+              {!showTiming && (
+                <>
+                  <label className="text-[11px] text-gray-400 block mb-1">Actionable date</label>
+                  <input
+                    type="date"
+                    value={date}
+                    onChange={(e) => setDate(e.target.value)}
+                    className="w-full border border-gray-200 rounded-md px-2.5 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  />
+                </>
+              )}
               {badMidStayDate && (
                 <p className="text-[10px] text-rose-500 mt-1">
                   Pick a night of the stay after check-in — arrival and departure days already have a cleaning.
@@ -3609,6 +3693,7 @@ export default function ReservationDrawer({
   onStayLink,
   onOpenReservation,
   onOpenForm,
+  errands,
 }: ReservationDrawerProps) {
   const { data: naSession } = useSession();
   const naUserEmail = (naSession?.user as { email?: string } | undefined)?.email ?? "";
@@ -6329,6 +6414,7 @@ export default function ReservationDrawer({
               key={`ops-${reservation.reservationNumber}`}
               kind="ops"
               reservation={reservation}
+              errands={errands}
               onAdd={addIssue}
               onToggleResolved={toggleIssueResolved}
               onDelete={deleteIssue}

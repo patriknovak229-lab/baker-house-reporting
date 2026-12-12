@@ -58,6 +58,7 @@ import { can, canMutate } from "@/utils/roles";
 import type { Role } from "@/utils/roles";
 import RevenueChangesList from "@/components/accounting/RevenueChangesList";
 import type { RevenueChangeView } from "@/types/revenueLedger";
+import { errandAlerts, type ErrandsSnapshot } from "@/utils/errands";
 
 // ─── Local state persistence (Redis-backed) ──────────────────────────────────
 // Locally managed fields are not stored in Beds24. They are persisted in Redis
@@ -317,6 +318,10 @@ export default function TransactionsPage() {
   // visible to every operator until one of them dismisses.
   const [roomMoves, setRoomMoves] = useState<RoomMoveNotice[]>([]);
   const [roomMovesPanelOpen, setRoomMovesPanelOpen] = useState(false);
+  // Errands ("before arrival" room tasks): who is on site today/tomorrow and
+  // who the cleaning app gave each one to (utils/errands.ts).
+  const [errandsSnapshot, setErrandsSnapshot] = useState<ErrandsSnapshot | null>(null);
+  const [errandPanelOpen, setErrandPanelOpen] = useState(false);
   const [staySuggestionsPanelOpen, setStaySuggestionsPanelOpen] = useState(false);
   const [staySuggestionBusy, setStaySuggestionBusy] = useState<string | null>(null);
   const [dismissingMoves, setDismissingMoves] = useState<Set<string>>(new Set());
@@ -589,6 +594,23 @@ export default function TransactionsPage() {
     const id = setInterval(fetchRoomMoves, ROOM_MOVES_POLL_INTERVAL_MS);
     return () => clearInterval(id);
   }, [fetchRoomMoves]);
+
+  // ── Errands: on-site cleaners + who got which errand ──
+  const fetchErrands = useCallback(async () => {
+    try {
+      const res = await fetch('/api/errands', { cache: 'no-store' });
+      if (!res.ok) return;
+      setErrandsSnapshot(await res.json());
+    } catch {
+      // Keep the last snapshot; the next poll retries.
+    }
+  }, []);
+
+  useEffect(() => {
+    fetchErrands();
+    const id = setInterval(fetchErrands, ROOM_MOVES_POLL_INTERVAL_MS);
+    return () => clearInterval(id);
+  }, [fetchErrands]);
 
   /** Acknowledge notices. `all` clears every open one. */
   const dismissRoomMoves = useCallback(
@@ -967,6 +989,12 @@ export default function TransactionsPage() {
   const upcomingLateCheckouts = useMemo(
     () => allUpcomingUnresolved.filter((x) => x.issue.category === "lateCheckout" && !x.overdue),
     [allUpcomingUnresolved],
+  );
+
+  /** Errands due tomorrow or today with nobody on site: the operator decides. */
+  const errandAlertRows = useMemo(
+    () => errandAlerts(reservations, errandsSnapshot?.onSite ?? null, pragueToday()),
+    [reservations, errandsSnapshot],
   );
 
   /** Past stays the guest asked to be invoiced for, where nothing went out. */
@@ -1954,6 +1982,7 @@ export default function TransactionsPage() {
         || (team?.notifications.length ?? 0) > 0
         || unreadBookings.length > 0
         || upcomingEarlyCheckins.length > 0
+        || errandAlertRows.length > 0
         || upcomingLateCheckouts.length > 0
         || turnoverClashes.length > 0
         || assignmentRows.length > 0
@@ -2204,6 +2233,22 @@ export default function TransactionsPage() {
                 </svg>
               </button>
             )}
+            {errandAlertRows.length > 0 && (
+              <button
+                onClick={() => setErrandPanelOpen((o) => !o)}
+                className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-rose-50 border border-rose-300 text-rose-700 text-sm font-medium hover:bg-rose-100 transition-colors"
+              >
+                <span className="flex items-center justify-center w-4 h-4 rounded-full bg-rose-500 text-white text-[10px] font-bold shrink-0">!</span>
+                {errandAlertRows.length} {errandAlertRows.length === 1 ? "errand" : "errands"}, no cleaner on site
+                <span className="text-rose-500 font-normal">· decide</span>
+                <svg
+                  className={`w-3.5 h-3.5 transition-transform ${errandPanelOpen ? "rotate-180" : ""}`}
+                  fill="none" stroke="currentColor" viewBox="0 0 24 24"
+                >
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
+                </svg>
+              </button>
+            )}
             {upcomingEarlyCheckins.length > 0 && (
               <button
                 onClick={() => setEarlyCheckinPanelOpen((o) => !o)}
@@ -2382,6 +2427,51 @@ export default function TransactionsPage() {
               rows={unsentInvoiceRows}
               onSelect={(r) => { setSelectedReservation(r); setUnsentInvoicePanelOpen(false); }}
             />
+          )}
+
+          {/* Errands nobody is on site for — expanded below pill row */}
+          {errandAlertRows.length > 0 && errandPanelOpen && (
+            <div className="rounded-lg border border-rose-300 bg-rose-50 overflow-hidden">
+              <div className="px-4 py-2 bg-rose-100/60 border-b border-rose-300 text-[11px] text-rose-800">
+                <span className="font-semibold uppercase tracking-wide text-rose-900 mr-2">Errands before arrival</span>
+                Nobody has a cleaning on the arrival day, so no cleaner gets these. Assign a cleaning that day in the
+                cleaning app (the errand goes to that cleaner), or handle it yourself and resolve the task.
+              </div>
+              <table className="w-full text-sm">
+                <thead>
+                  <tr className="border-b border-rose-200">
+                    {["Reservation", "Guest", "Room", "Arrival", "Errand"].map((h) => (
+                      <th key={h} className="px-4 py-2 text-xs font-medium text-rose-700 uppercase tracking-wide text-left">
+                        {h}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-rose-100">
+                  {errandAlertRows.map(({ reservation, issue, date }) => (
+                    <tr
+                      key={`${reservation.reservationNumber}-${issue.id}`}
+                      className="cursor-pointer hover:bg-rose-100"
+                      onClick={() => { setSelectedReservation(reservation); setErrandPanelOpen(false); }}
+                    >
+                      <td className="px-4 py-2 font-mono text-xs text-rose-800 whitespace-nowrap">
+                        {reservation.reservationNumber}
+                      </td>
+                      <td className="px-4 py-2 font-medium text-rose-900 whitespace-nowrap">
+                        {reservation.firstName} {reservation.lastName}
+                      </td>
+                      <td className="px-4 py-2 text-rose-800 text-xs whitespace-nowrap">{reservation.room}</td>
+                      <td className="px-4 py-2 text-rose-700 text-xs whitespace-nowrap">
+                        {date}{date === errandsSnapshot?.today ? " (today)" : ""}
+                      </td>
+                      <td className="px-4 py-2 text-rose-800 max-w-md">
+                        <div className="line-clamp-2">{issue.text}</div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           )}
 
           {/* Early check-ins panel — expanded below pill row, full width */}
@@ -3650,6 +3740,7 @@ export default function TransactionsPage() {
         onStayLink={(earlier, later, action) => handleStayLink(earlier, later, action)}
         onOpenReservation={setSelectedReservation}
         onOpenForm={openReservationForm}
+        errands={errandsSnapshot}
       />
 
       {reservationForms.map((f) => (
