@@ -172,6 +172,21 @@ export function normalizePlate(raw: string | null | undefined): string | undefin
   return s || undefined;
 }
 
+/**
+ * Cheap pre-check (no AI call): does this message seem to give a licence
+ * plate? Used to reopen capture for a guest whose phone + car are already on
+ * file but who now sends a (new) plate — "we're coming in a different car,
+ * ŠPZ 2AB 3456". A plate word, or a CZ/SK-style plate token (digit-letters-
+ * digits, e.g. 1AMB409, 2AB 3456), is enough; the extractor decides.
+ */
+export function mentionsPlate(text: string): boolean {
+  const t = text ?? '';
+  return (
+    /(\b[ŠS]PZ\b|\bE[ČC]V\b|licen[cs]e ?plate|number ?plate|\bplate\b|kennzeichen|rejestracyjn\w*|rendszám\w*|registra[cč]n\w* (číslo|cislo|značk\w*|znack\w*))/i.test(t) ||
+    /\b\d[A-Z]{1,3} ?\d{3,4}\b/.test(t)
+  );
+}
+
 // ─── Wording ──────────────────────────────────────────────────────────────────
 
 export const CONTACT_LANGS = ['en', 'cs', 'de', 'hu', 'pl', 'ru', 'sk'] as const;

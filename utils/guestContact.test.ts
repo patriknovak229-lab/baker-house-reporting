@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import {
+  mentionsPlate,
   contactLang,
   contactNeeds,
   findContactAsk,
@@ -188,5 +189,27 @@ describe("wording", () => {
     expect(normalizePlate("  m-ab   123 ")).toBe("M-AB 123");
     expect(normalizePlate("")).toBeUndefined();
     expect(normalizePlate(null)).toBeUndefined();
+  });
+});
+
+describe("mentionsPlate", () => {
+  it.each([
+    "Toto auto bude odparkovane na parkovacom mieste- ŠPZ cislo : 1AMB409",
+    "Přijedeme jiným autem, SPZ 2AB 3456",
+    "New car, the plate is B-XY 123",
+    "Unser Kennzeichen: M AB 1234",
+    "Numer rejestracyjny WR 639JA",
+    "1AMB409",
+  ])("spots a plate: %s", (msg) => {
+    expect(mentionsPlate(msg)).toBe(true);
+  });
+
+  it.each([
+    "Kde je fitness centrum?",
+    "We arrive at 15:00, space 16 is fine",
+    "Děkujeme, na shledanou!",
+    "+420 601 005 743",
+  ])("stays quiet: %s", (msg) => {
+    expect(mentionsPlate(msg)).toBe(false);
   });
 });

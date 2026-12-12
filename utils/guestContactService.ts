@@ -36,6 +36,7 @@ import {
   findContactAsk,
   guestRepliesAfter,
   isGuestMessagingHour,
+  mentionsPlate,
   normalizePlate,
   pragueDate,
   pragueTime,
@@ -361,7 +362,11 @@ export async function tryCaptureContactReply(args: {
   const overrides = await readAllReservationOverrides<OverrideFields>();
   const own = overrides[`BH-${bookingId}`];
   const needs = needsFor(b, own);
-  if (!needs.phone && !needs.parking) return false;
+  // Everything on file → normally nothing to capture. Exception: the guest
+  // gave the car themselves and now sends a plate (new car / plate added
+  // later) — planSave may overwrite a guest-sourced entry, never an operator's.
+  const plateUpdate = own?.parkingUse?.source === 'guest' && mentionsPlate(messageText);
+  if (!needs.phone && !needs.parking && !plateUpdate) return false;
 
   const thread = await fetchRecentConversation(bookingId, 30);
   const askedAt = findContactAsk(thread);
