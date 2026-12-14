@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useCallback } from 'react';
 import TestMessagePanel from './TestMessagePanel';
+import { usePolling } from '@/components/shared/usePolling';
 import type { InvoiceRequest } from '@/types/invoiceRequest';
 
 interface AutoReplyLogEntry {
@@ -168,12 +169,9 @@ export default function AutoReplyLogPage() {
     load();
   }, [load]);
 
-  // Auto-refresh every 30 s so operators can watch real-time activity
-  useEffect(() => {
-    if (!autoRefresh) return;
-    const t = setInterval(load, 30_000);
-    return () => clearInterval(t);
-  }, [autoRefresh, load]);
+  // Auto-refresh every 30 s (while the tab is visible) so operators can watch
+  // real-time activity. The initial load is the effect above.
+  usePolling(load, 30_000, { enabled: autoRefresh, immediate: false });
 
   return (
     <div className="min-h-screen bg-gray-50 p-4 sm:p-8">

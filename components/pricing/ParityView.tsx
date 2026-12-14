@@ -16,7 +16,8 @@
  * `nights` lanes (lane = start-day mod nights), which tiles them without
  * collisions: same-lane neighbours are exactly `nights` days apart.
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { usePolling } from '@/components/shared/usePolling';
 import { PARITY_UNITS, UNITS_2N, UNITS_3N, type ParityUnitConfig } from '@/data/parityConfig';
 import { assessStay, type StayAssessment } from '@/utils/paritySeverity';
 import { nextGridDate } from '@/utils/parityGridSchedule';
@@ -751,7 +752,6 @@ export default function ParityView() {
   const [nights, setNights] = useState('2');
   const [queueing, setQueueing] = useState(false);
   const [queueError, setQueueError] = useState<string | null>(null);
-  const pollTimer = useRef<ReturnType<typeof setInterval> | null>(null);
 
   const load = useCallback(async (silent = false) => {
     if (!silent) setLoading(true);
@@ -798,18 +798,10 @@ export default function ParityView() {
   }
 
   const hasPending = useMemo(() => data?.requests.some((r) => r.status === 'pending') ?? false, [data]);
-  useEffect(() => {
-    if (hasPending && !pollTimer.current) {
-      pollTimer.current = setInterval(() => load(true), 20_000);
-    }
-    if (!hasPending && pollTimer.current) {
-      clearInterval(pollTimer.current);
-      pollTimer.current = null;
-    }
-    return () => {
-      if (pollTimer.current) { clearInterval(pollTimer.current); pollTimer.current = null; }
-    };
-  }, [hasPending, load]);
+  // While a check is queued, refresh quietly every 20 s (only while the tab is
+  // visible) until the scraper has answered it.
+  const loadSilently = useCallback(() => load(true), [load]);
+  usePolling(loadSilently, 20_000, { enabled: hasPending, immediate: false });
 
   async function queueCheck() {
     if (!checkIn) return;

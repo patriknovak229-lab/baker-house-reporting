@@ -4,6 +4,7 @@ import type { ThreadMessage } from '@/app/api/messages/route';
 import { buildArrivalGuide, arrivalGuideToText } from '@/utils/arrivalGuide';
 import { czechGreetingLine } from '@/utils/czechVocative';
 import FloatingPanel from '@/components/shared/FloatingPanel';
+import { usePolling } from '@/components/shared/usePolling';
 import { collapseGroupDuplicates, type DisplayMessage } from '@/utils/groupThread';
 
 const ACTIVE_WINDOW_MS = 120 * 60 * 1000; // 120 minutes
@@ -292,13 +293,9 @@ export default function MessageThread({ beds24Id, hasUnread, guestName, room, gu
     if (hasUnread) setOpen(true);
   }, [hasUnread]);
 
-  // Fetch + poll whenever thread is visible (open OR active OR unread)
-  useEffect(() => {
-    if (!polling) return;
-    fetchMessages();
-    const id = setInterval(fetchMessages, POLL_INTERVAL_MS);
-    return () => clearInterval(id);
-  }, [polling, fetchMessages]);
+  // Fetch + poll whenever thread is visible (open OR active OR unread) — and
+  // the browser tab is too.
+  usePolling(fetchMessages, POLL_INTERVAL_MS, { enabled: polling });
 
   // Scroll to bottom of message container (not the whole page) when messages change
   useEffect(() => {

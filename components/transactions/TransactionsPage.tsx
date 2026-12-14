@@ -39,6 +39,7 @@ import { CreateNotificationModal, GeneralTaskModal } from "./TeamForms";
 import { addresseeLabel, authorLabel, daysOverdue, type GeneralTask, type TeamFeed } from "@/utils/teamItems";
 import ReservationForm, { reservationFormId, type OpenReservationForm, type ReservationFormKind } from "./ReservationForms";
 import { focusFloatingPanel } from "@/components/shared/FloatingPanel";
+import { usePolling } from "@/components/shared/usePolling";
 import { getEffectiveFlags } from "@/utils/flagUtils";
 import { normalizeForSearch, phoneDigits } from "@/utils/stringUtils";
 import { isRateTypeInScope, effectiveRateType } from "@/utils/rateType";
@@ -590,11 +591,7 @@ export default function TransactionsPage() {
     }
   }, []);
 
-  useEffect(() => {
-    fetchRoomMoves();
-    const id = setInterval(fetchRoomMoves, ROOM_MOVES_POLL_INTERVAL_MS);
-    return () => clearInterval(id);
-  }, [fetchRoomMoves]);
+  usePolling(fetchRoomMoves, ROOM_MOVES_POLL_INTERVAL_MS);
 
   // ── Errands: on-site cleaners + who got which errand ──
   const fetchErrands = useCallback(async () => {
@@ -607,11 +604,7 @@ export default function TransactionsPage() {
     }
   }, []);
 
-  useEffect(() => {
-    fetchErrands();
-    const id = setInterval(fetchErrands, ROOM_MOVES_POLL_INTERVAL_MS);
-    return () => clearInterval(id);
-  }, [fetchErrands]);
+  usePolling(fetchErrands, ROOM_MOVES_POLL_INTERVAL_MS);
 
   /** Acknowledge notices. `all` clears every open one. */
   const dismissRoomMoves = useCallback(
@@ -692,11 +685,7 @@ export default function TransactionsPage() {
     }
   }, []);
 
-  useEffect(() => {
-    fetchTeam();
-    const id = setInterval(fetchTeam, TEAM_POLL_INTERVAL_MS);
-    return () => clearInterval(id);
-  }, [fetchTeam]);
+  usePolling(fetchTeam, TEAM_POLL_INTERVAL_MS);
 
   /** Mark notifications read for me — they leave my banner, not anyone else's. */
   const markNotificationsRead = useCallback(
@@ -744,31 +733,29 @@ export default function TransactionsPage() {
     [fetchTeam],
   );
 
-  // Poll for unread guest messages every 30s — drives both the table-level
-  // blinking badge AND the new "unread messages" pill panel.
-  useEffect(() => {
-    async function pollUnread() {
-      try {
-        const res = await fetch('/api/messages/unread');
-        if (!res.ok) return;
-        const body: {
-          bookingIds: number[];
-          bookings?: UnreadBookingSummary[];
-          pendingDrafts?: PendingDraft[];
-          pendingOthers?: PendingOther[];
-        } = await res.json();
-        setUnreadBookingIds(new Set(body.bookingIds));
-        setUnreadBookings(body.bookings ?? []);
-        setPendingDrafts(body.pendingDrafts ?? []);
-        setPendingOthers(body.pendingOthers ?? []);
-      } catch {
-        // fail silently — badge just won't update until next poll
-      }
+  // Poll for unread guest messages every 30s (while the tab is visible) —
+  // drives both the table-level blinking badge AND the "unread messages" pill
+  // panel.
+  const pollUnread = useCallback(async () => {
+    try {
+      const res = await fetch('/api/messages/unread');
+      if (!res.ok) return;
+      const body: {
+        bookingIds: number[];
+        bookings?: UnreadBookingSummary[];
+        pendingDrafts?: PendingDraft[];
+        pendingOthers?: PendingOther[];
+      } = await res.json();
+      setUnreadBookingIds(new Set(body.bookingIds));
+      setUnreadBookings(body.bookings ?? []);
+      setPendingDrafts(body.pendingDrafts ?? []);
+      setPendingOthers(body.pendingOthers ?? []);
+    } catch {
+      // fail silently — badge just won't update until next poll
     }
-    pollUnread();
-    const id = setInterval(pollUnread, UNREAD_POLL_INTERVAL_MS);
-    return () => clearInterval(id);
   }, []);
+
+  usePolling(pollUnread, UNREAD_POLL_INTERVAL_MS);
 
   // Approve a pending draft: optionally with edited text, send via the
   // /api/messages/draft/[messageId] endpoint, then locally drop the
