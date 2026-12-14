@@ -42,7 +42,9 @@ export const msg = {
   unknownOutcome: (s: S, detail: string) =>
     `🛠 <b>Pay later: no answer from Stripe</b>\n${head(s)}\n${escapeHtml(detail).slice(0, 400)}\nThe next run replays the same request (no double charge possible) and records the real result.`,
   amountMismatch: (s: S, beds24Czk: number) =>
-    `⚠️ <b>Pay later: Beds24 price ≠ agreed amount</b>\n${head(s)}\nBeds24 now says ${beds24Czk.toLocaleString('cs-CZ')} Kč. We still charge the agreed ${formatCzk(s.amountMinor)}; change it in the drawer if a new amount was agreed with the guest.`,
+    `⚠️ <b>Pay later: Beds24 price ≠ agreed amount — charging blocked</b>\n${head(s)}\nBeds24 says ${beds24Czk.toLocaleString('cs-CZ')} Kč, the guest agreed ${formatCzk(s.amountMinor)}. Nothing is charged until the two match: fix the price in Beds24, or change the agreed amount in the drawer if a new amount was agreed with the guest.`,
+  chargeSkippedMismatch: (s: S, beds24Czk: number) =>
+    `⛔ <b>Pay later: charge NOT taken today — Beds24 price ≠ agreed amount</b>\n${head(s)}\nBeds24 says ${beds24Czk.toLocaleString('cs-CZ')} Kč, the guest agreed ${formatCzk(s.amountMinor)}. Fix the price in Beds24 or change the agreed amount in the drawer; the next run charges once they match.`,
   beds24ShowsPaid: (s: S) =>
     `⚠️ <b>Pay later: Beds24 shows the booking paid</b>\n${head(s)}\nWe never took this money, so charging is blocked. Check it, then use "Mark paid another way" or fix Beds24.`,
   datesChanged: (s: S, chargeAt: Date) =>
@@ -76,9 +78,11 @@ export const task = {
     id: `paylater-due-${step}`,
     text: `Pay later: the charge is due (manual mode). Use Charge now in the drawer.`,
   }),
+  // One task per Beds24 amount: a NEW difference gets a fresh task even if an
+  // older one was ticked off (tasks are one per id, ever).
   mismatch: (beds24Czk: number, agreed: string) => ({
-    id: 'paylater-amount',
-    text: `Pay later: Beds24 price ${beds24Czk.toLocaleString('cs-CZ')} Kč ≠ agreed ${agreed}. The agreed amount will be charged unless you change it in the drawer.`,
+    id: `paylater-amount-${Math.round(beds24Czk * 100)}`,
+    text: `Pay later: Beds24 price ${beds24Czk.toLocaleString('cs-CZ')} Kč ≠ agreed ${agreed}. Charging is blocked until they match — fix the price in Beds24, or change the agreed amount in the drawer.`,
   }),
   beds24Paid: () => ({
     id: 'paylater-beds24-paid',

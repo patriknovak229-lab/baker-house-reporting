@@ -69,6 +69,40 @@ export const STANDARD_NO_PERK_DATE = "2026-11-27";
 const NO_PERKS: RatePerks = { earlyCheckIn: false, lateCheckout: false, specialTreatment: null };
 
 /**
+ * Early check-in / late checkout the guest BOUGHT as a paid extra on the
+ * website (rental-site stay-extras.ts, from Dec 2026). The site writes one
+ * Beds24 info item per extra; the booking sync reads them into
+ * `Reservation.paidExtras`. They join the rate's perks in `autoRatePerks`, so
+ * every consumer — the drawer, table, calendar, turnover clash, the AI reply
+ * composer and the cleaning app's Redis feed — sees them with no change of its
+ * own, and an operator override can still switch one off (e.g. after a refund).
+ */
+export interface PaidExtras {
+  earlyCheckIn: boolean;
+  lateCheckout: boolean;
+}
+
+/** Beds24 info-item codes the website writes. Never rename — live bookings carry them. */
+export const PAID_EXTRA_INFO_CODES = {
+  earlyCheckIn: "EXTRA_EARLY_CHECKIN",
+  lateCheckout: "EXTRA_LATE_CHECKOUT",
+} as const;
+
+/** Paid extras on a Beds24 booking's info items; undefined when it has none. */
+export function paidExtrasFromInfoItems(items: unknown): PaidExtras | undefined {
+  if (!Array.isArray(items)) return undefined;
+  const codes = new Set(
+    items
+      .map((it) => (it && typeof it === "object" ? (it as { code?: unknown }).code : undefined))
+      .filter((c): c is string => typeof c === "string")
+      .map((c) => c.trim().toUpperCase()),
+  );
+  const earlyCheckIn = codes.has(PAID_EXTRA_INFO_CODES.earlyCheckIn);
+  const lateCheckout = codes.has(PAID_EXTRA_INFO_CODES.lateCheckout);
+  return earlyCheckIn || lateCheckout ? { earlyCheckIn, lateCheckout } : undefined;
+}
+
+/**
  * Perks a booked rate grants before any operator override.
  *   Non-Refundable / One-Night → none
  *   Standard → late check-out   (booked before STANDARD_PERK_CHANGE_DATE)
@@ -79,13 +113,25 @@ const NO_PERKS: RatePerks = { earlyCheckIn: false, lateCheckout: false, specialT
  *
  * `reservationDate` is the booking-made date (YYYY-MM-DD); it only drives the
  * Standard rate's gates. `_channel` is accepted for channel-specific rules but
- * no rate currently depends on it.
+ * no rate currently depends on it. `paid` = extras the guest bought on the
+ * website: each one is granted on top of whatever the rate gives.
  */
 export function autoRatePerks(
   rate: RateType | null | undefined,
   reservationDate?: string | null,
   _channel?: string | null,
+  paid?: PaidExtras | null,
 ): RatePerks {
+  const fromRate = ratePerksOnly(rate, reservationDate);
+  if (!paid) return fromRate;
+  return {
+    ...fromRate,
+    earlyCheckIn: fromRate.earlyCheckIn || paid.earlyCheckIn,
+    lateCheckout: fromRate.lateCheckout || paid.lateCheckout,
+  };
+}
+
+function ratePerksOnly(rate: RateType | null | undefined, reservationDate?: string | null): RatePerks {
   switch (rate) {
     case "Standard": {
       if (!!reservationDate && reservationDate >= STANDARD_NO_PERK_DATE) {

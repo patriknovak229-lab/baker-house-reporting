@@ -17,7 +17,18 @@ export type ScheduleCore = Pick<
   | 'deadlineDate'
   | 'noAutoCancel'
   | 'retryNotBefore'
->;
+> &
+  Partial<Pick<WebPaymentSchedule, 'attention'>>;
+
+/**
+ * Problems that hold every charge until an admin acts (the charge refuses them and
+ * backs off 6 h). A charge waiting on one of these is not late — nobody lost a run.
+ */
+export const ADMIN_HOLD_ATTENTIONS: ReadonlyArray<NonNullable<WebPaymentSchedule['attention']>> = [
+  'amount_mismatch',
+  'beds24_shows_paid',
+  'paid_elsewhere',
+];
 
 /**
  * reminder      → send the "we'll charge on …" email
@@ -118,6 +129,7 @@ export function overdueSchedules<T extends ScheduleCore & { id: string }>(
     const step = dueStep(r, now, mode);
     if (!step || step === 'decide' || step === 'failed_email') continue;
     if (mode === 'manual' && step !== 'reminder') continue;
+    if (step !== 'reminder' && r.attention && ADMIN_HOLD_ATTENTIONS.includes(r.attention)) continue;
     const since = dueSince(r, step);
     if (!since) continue;
     const from = Math.max(since.getTime(), r.retryNotBefore ? Date.parse(r.retryNotBefore) : 0);

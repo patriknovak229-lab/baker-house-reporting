@@ -8,15 +8,14 @@ import { formatAdditionalGuestsMarker } from "@/utils/additionalGuests";
 import { requireAccess } from "@/utils/authGuard";
 import { detectRateType, isRateTypeInScope } from "@/utils/rateType";
 import { deriveCancellationPolicy, freeCancelDaysLeft } from "@/utils/cancellationPolicy";
-import { autoRatePerks, effectiveRatePerks } from "@/utils/ratePerks";
-import type { PerkOverrides, RatePerks } from "@/utils/ratePerks";
+import type { PerkOverrides } from "@/utils/ratePerks";
 import { fetchReviews, fetchRawReviews, reviewsFromDate, mergeReviews, type ReviewFetchOptions } from "@/utils/beds24Reviews";
 import { notifyNewReviews } from "@/utils/reviewAlerts";
 import { AIRBNB_REVIEW_ROOM_IDS } from "@/utils/rooms";
 import type { GuestRating } from "@/types/reservation";
 import { getRedis, fetchAllBookings, mergeGroupedBookings, mapToReservation, attachNonArrivalOverlay, mapChannel, infoItemsText, BEDS24_API_BASE, APP_PHONE_MARKER, type Beds24Booking } from "@/utils/beds24Reservations";
 import { readAllReservationOverrides } from "@/utils/reservationOverridesStore";
-import { RATE_PERKS_KEY, RATE_TYPES_KEY } from "@/utils/ratePerksPublish";
+import { RATE_PERKS_KEY, RATE_TYPES_KEY, buildRatePerksMaps } from "@/utils/ratePerksPublish";
 import { OPS_TASKS_KEY, buildOpsTasksMap } from "@/utils/opsTasksPublish";
 import {
   CLEANING_REQUESTS_KEY,
@@ -160,24 +159,10 @@ async function persistRateTypeMap(reservations: Reservation[]): Promise<void> {
     perkOverrides?: PerkOverrides;
     issues?: Issue[];
   }>();
-  const rateMap: Record<string, RateType> = {};
-  const perkMap: Record<string, RatePerks> = {};
   const live = reservations.filter((r) => !r.isCancelled);
-  for (const r of live) {
-    const ov = overrides[r.reservationNumber];
-    const eff = ov?.rateTypeOverride ?? r.rateType ?? null;
-    // Effective perks = rate-derived auto value, then operator override wins.
-    // Pass reservationDate + channel so the Standard rate's perk gates apply.
-    const perks = effectiveRatePerks(autoRatePerks(eff, r.reservationDate, r.channel), ov?.perkOverrides);
-    // Under every apartment's own booking number too — that's how the cleaning
-    // app keys each apartment's cleaning (utils/reservationApartments).
-    for (const n of cleaningFeedNumbers(r)) {
-      if (eff) rateMap[n] = eff;
-      if (perks.earlyCheckIn || perks.lateCheckout || perks.specialTreatment != null) {
-        perkMap[n] = perks;
-      }
-    }
-  }
+  // Effective perks = rate perks ∪ paid website extras, then the operator override wins
+  // (utils/ratePerksPublish.ts — pure and tested).
+  const { rateMap, perkMap } = buildRatePerksMaps(live, overrides);
   // Ad-hoc operational tasks ride the same sync. Published only for
   // reservations still in the live set and not cancelled — same rule as the
   // perks above, so a cancelled stay's tasks drop out on their own.

@@ -4,7 +4,7 @@ import { readAllReservationOverrides } from '@/utils/reservationOverridesStore';
 import { publishRatePerksEntry, removeRatePerksEntry } from '@/utils/ratePerksPublish';
 import { publishOpsTasksEntry, removeOpsTasksEntry } from '@/utils/opsTasksPublish';
 import { publishCleaningRequestsEntry, removeCleaningRequestsEntry } from '@/utils/cleaningRequestsPublish';
-import type { PerkOverrides } from '@/utils/ratePerks';
+import type { PaidExtras, PerkOverrides } from '@/utils/ratePerks';
 import type { Issue, RateType } from '@/types/reservation';
 
 /**
@@ -18,7 +18,9 @@ import type { Issue, RateType } from '@/types/reservation';
  * saved.
  *
  * Body: { reservationNumber, rateType, reservationDate, channel?, apartments?,
- *         room, linkedRooms?, checkInDate, checkOutDate, cancelled? }
+ *         room, linkedRooms?, checkInDate, checkOutDate, cancelled?, paidExtras? }
+ * `paidExtras` = the early check-in / late checkout the guest bought on the
+ * website, as synced from the booking's Beds24 info items.
  * `rateType` is the EFFECTIVE rate the client already resolved (override wins),
  * `reservationDate` the booking-made date and `channel` the reservation's
  * channel for the Standard perk gates, and
@@ -31,13 +33,22 @@ import type { Issue, RateType } from '@/types/reservation';
  * reservation is REMOVED from every map, the same as the authoritative pass,
  * which skips cancellations outright.
  */
+/** The booking's paid extras as the client holds them (from the Beds24 sync); booleans only. */
+function parsePaidExtras(v: unknown): PaidExtras | null {
+  if (!v || typeof v !== 'object') return null;
+  const o = v as Record<string, unknown>;
+  const earlyCheckIn = o.earlyCheckIn === true;
+  const lateCheckout = o.lateCheckout === true;
+  return earlyCheckIn || lateCheckout ? { earlyCheckIn, lateCheckout } : null;
+}
+
 export async function POST(req: NextRequest) {
   const guard = await requireAccess('transactions', 'change');
   if ('error' in guard) return guard.error;
 
   const {
     reservationNumber, rateType, reservationDate, channel, apartments, room, linkedRooms, checkInDate, checkOutDate,
-    cancelled,
+    cancelled, paidExtras,
   } = await req.json();
   if (!reservationNumber) {
     return NextResponse.json({ error: 'reservationNumber required' }, { status: 400 });
@@ -77,6 +88,7 @@ export async function POST(req: NextRequest) {
     reservationDate ?? null,
     entry?.perkOverrides,
     typeof channel === 'string' ? channel : null,
+    parsePaidExtras(paidExtras),
   );
   const opsTasks = await publishOpsTasksEntry(r, entry?.issues);
   const cleaningRequests = await publishCleaningRequestsEntry(r, entry?.issues);

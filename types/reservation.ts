@@ -627,6 +627,12 @@ export interface Reservation {
    */
   perkOverrides?: import("@/utils/ratePerks").PerkOverrides;
   /**
+   * Early check-in / late checkout the guest paid for on the website (Beds24
+   * info items EXTRA_EARLY_CHECKIN / EXTRA_LATE_CHECKOUT). Read-only, from the
+   * booking; joins the rate's perks in autoRatePerks. Absent = none bought.
+   */
+  paidExtras?: import("@/utils/ratePerks").PaidExtras;
+  /**
    * Non-arrival marker. Set when a guest can't come and can't cancel on the OTA
    * without penalty: the operator cancels the booking in Beds24 to free the
    * nights for resale, but we keep charging per the OTA. Flagged non-arrivals

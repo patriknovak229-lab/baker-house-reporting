@@ -200,6 +200,7 @@ async function publishRatePerks(r: Reservation): Promise<void> {
       checkInDate: r.checkInDate,
       checkOutDate: r.checkOutDate,
       cancelled: r.isCancelled,
+      paidExtras: r.paidExtras,
     }),
   });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);

@@ -68,7 +68,7 @@ export interface StayTimes {
 /** Arrival / departure times for a stay, from its effective rate perks. */
 export function stayTimes(r: Reservation): StayTimes {
   const perks = effectiveRatePerks(
-    autoRatePerks(effectiveRateType(r), r.reservationDate, r.channel),
+    autoRatePerks(effectiveRateType(r), r.reservationDate, r.channel, r.paidExtras),
     r.perkOverrides,
   );
   return {

@@ -409,7 +409,7 @@ describe('Beds24 checks', () => {
     expect(s.amountMinor).toBe(1234500);
   });
 
-  it('Beds24 price ≠ agreed amount → flagged, but the agreed amount is charged', async () => {
+  it('Beds24 price ≠ agreed amount → flagged and NOT charged; fixed in Beds24 → charged that run', async () => {
     const id = await registered();
     h.beds24.rows.get(95000001)!.price = 9999;
     h.setNow('2026-11-20T10:00:00Z');
@@ -417,7 +417,13 @@ describe('Beds24 checks', () => {
     expect((await row(id)).attention).toBe('amount_mismatch');
     h.setNow(ATTEMPT1);
     await run();
-    expect([...h.stripe.intents.values()][0].amount).toBe(1234500);
+    expect(h.stripe.createCalls).toHaveLength(0);
+    expect((await row(id)).status).toBe('scheduled');
+    h.beds24.rows.get(95000001)!.price = 12345;
+    h.advance(60_000);
+    await run();
+    expect([...h.stripe.intents.values()].map((p) => p.amount)).toEqual([1234500]);
+    expect((await row(id)).status).toBe('paid');
   });
 
   it('Beds24 shows it paid → charging is blocked until an admin looks', async () => {
@@ -479,13 +485,17 @@ describe('manual mode and admin actions', () => {
     expect(h.emails.filter((e) => e.subject.includes('Platba přijata'))).toHaveLength(0);
   });
 
-  it('change amount needs a reason; the new amount is charged', async () => {
+  it('change amount needs a reason; the new amount is charged once Beds24 shows it too', async () => {
     const id = await registered();
     expect(await applyAdminAction(h.io, id, { action: 'set_amount', amountCzk: 10000, reason: '' }, 'a')).toMatchObject({ ok: false });
     expect(await applyAdminAction(h.io, id, { action: 'set_amount', amountCzk: 10000, reason: 'one night less, agreed by phone' }, 'a')).toEqual({ ok: true });
     h.setNow(ATTEMPT1);
     await run();
-    expect([...h.stripe.intents.values()][0].amount).toBe(1000000);
+    expect(h.stripe.createCalls).toHaveLength(0); // Beds24 still says 12 345 Kč
+    h.beds24.rows.get(95000001)!.price = 10000;
+    h.advance(60_000);
+    await run();
+    expect([...h.stripe.intents.values()].map((p) => p.amount)).toEqual([1000000]);
   });
 });
 

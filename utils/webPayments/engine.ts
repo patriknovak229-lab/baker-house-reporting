@@ -53,7 +53,7 @@ import { classifyChargeError, declineReason, type ChargeFailure } from './declin
 import type { Beds24Row, PayLaterIo, PaymentIntentLite } from './io';
 import { msg, task } from './messages';
 import type { WhenClause } from './repo';
-import { attempt2DueAt, dueStep, depositsFor, retryBackoffMs, sameAmount, type BackoffKind } from './rules';
+import { attempt2DueAt, dueStep, depositsFor, retryBackoffMs, type BackoffKind } from './rules';
 
 export const LOCK_STALE_MS = 10 * 60_000;
 /** An unanswered attempt Stripe shows no PaymentIntent for after this long never charged: re-key it. */
@@ -327,6 +327,10 @@ export async function registerSchedule(
   });
 
   const notify = async () => {
+    // Beds24 should already say the same amount — the website writes both from one number
+    // (room after voucher + paid extras). Flag a difference at once; the job and every charge
+    // check it again, so a failed read here changes nothing.
+    await flagAmountMismatchAtRegistration(io, row);
     // The guest was shown the website's dates; ours must match (contract §1).
     if ((input.attempt1At && input.attempt1At !== row.attempt1At) || (input.deadlineDate && input.deadlineDate !== row.deadlineDate)) {
       await alertOnce(io, row, 'dates-mismatch',
@@ -342,6 +346,39 @@ export async function registerSchedule(
   if (opts.notify === 'defer') return { ok: true, scheduleId: row.id, created: true, notify };
   await notify();
   return { ok: true, scheduleId: row.id, created: true };
+}
+
+/** Registration: compare the agreed amount with Beds24 straight away (best-effort). */
+async function flagAmountMismatchAtRegistration(io: PayLaterIo, row: WebPaymentSchedule): Promise<void> {
+  let view: BookingView;
+  try {
+    view = bookingView(row, await io.beds24.fetchBookings(row.bookingIds));
+  } catch {
+    return;
+  }
+  if (view.kind !== 'active') return;
+  const beds24Czk = beds24AmountMinor(view) / 100;
+  const snapshot = {
+    at: io.now().toISOString(),
+    status: view.master.status,
+    arrival: view.master.arrival,
+    departure: view.master.departure,
+    priceCzk: view.priceCzk,
+    depositCzk: view.depositCzk,
+    subStatus: view.master.subStatus ?? undefined,
+  };
+  if (beds24ConfirmsAmount(view, row.amountMinor)) {
+    await io.repo.patch(row.id, { beds24: snapshot }, { statusIn: OPEN });
+    return;
+  }
+  await io.repo.patch(
+    row.id,
+    { beds24: snapshot, attention: 'amount_mismatch', attentionDetail: mismatchDetail(beds24Czk, row.amountMinor) },
+    { statusIn: OPEN },
+  );
+  await alertOnce(io, row, `mismatch-${beds24Czk}`, msg.amountMismatch(row, beds24Czk));
+  const tk = task.mismatch(beds24Czk, formatCzk(row.amountMinor));
+  await io.addTask(row.reservationNumber, tk.id, tk.text);
 }
 
 // ─── What Beds24 says about the booking ─────────────────────────────────────
@@ -369,6 +406,24 @@ export function bookingView(s: Pick<WebPaymentSchedule, 'bookingIds'>, rowsById:
 }
 
 const paidInBeds24 = (v: Extract<BookingView, { kind: 'active' }>) => v.priceCzk > 0 && v.depositCzk >= v.priceCzk - 0.5;
+
+/**
+ * What Beds24 says the booking costs, in whole haléře: each active row rounded on its own,
+ * then summed, so float noise in a two-studio sum can never move it.
+ */
+export function beds24AmountMinor(v: Extract<BookingView, { kind: 'active' }>): number {
+  return v.live.reduce((sum, r) => sum + Math.round(r.price * 100), 0);
+}
+
+/**
+ * The money rule: we only ever charge what Beds24 confirms, to the haléř. The website writes
+ * the Beds24 price from the same number it registers (room after voucher + paid extras), so
+ * a difference means someone changed one side — ops then fixes Beds24 or changes the agreed
+ * amount (logged with a reason), and only then is anything charged.
+ */
+export function beds24ConfirmsAmount(v: Extract<BookingView, { kind: 'active' }>, amountMinor: number): boolean {
+  return beds24AmountMinor(v) === amountMinor;
+}
 
 async function readBooking(io: PayLaterIo, s: WebPaymentSchedule): Promise<BookingView | { kind: 'error'; message: string }> {
   try {
@@ -634,6 +689,7 @@ async function blockedFor(
   token: string | null,
   attention: WebPaymentAttention,
   detail: string,
+  beds24Czk?: number,
 ): Promise<{ outcome: 'blocked'; reason: string }> {
   const now = io.now();
   await io.repo.patch(
@@ -645,7 +701,11 @@ async function blockedFor(
     },
     token ? { lockToken: token } : undefined,
   );
-  if (attention === 'beds24_shows_paid') {
+  if (attention === 'amount_mismatch' && beds24Czk !== undefined) {
+    await alertOnce(io, row, `mismatch-${beds24Czk}`, msg.amountMismatch(row, beds24Czk));
+    const tk = task.mismatch(beds24Czk, formatCzk(row.amountMinor));
+    await io.addTask(row.reservationNumber, tk.id, tk.text);
+  } else if (attention === 'beds24_shows_paid') {
     await alertOnce(io, row, 'beds24-paid', msg.beds24ShowsPaid(row));
     const tk = task.beds24Paid();
     await io.addTask(row.reservationNumber, tk.id, tk.text);
@@ -656,6 +716,10 @@ async function blockedFor(
     await alertOnce(io, row, `blocked-${attention}-${pragueDateOf(now)}`, msg.technical(row, 'charge blocked', detail));
   }
   return { outcome: 'blocked', reason: detail };
+}
+
+function mismatchDetail(beds24Czk: number, amountMinor: number): string {
+  return `Beds24 ${beds24Czk.toLocaleString('cs-CZ')} Kč, agreed ${formatCzk(amountMinor)} — nothing is charged until they match`;
 }
 
 async function chargeClaimed(
@@ -691,6 +755,18 @@ async function chargeClaimed(
     return technicalFailure(io, row, token, 'retry', 'paid_elsewhere_check', errText(err));
   }
   if (elsewhere) return blockedFor(io, row, token, 'paid_elsewhere', elsewhere);
+  // Beds24 must confirm the amount to the haléř — a mismatch is never charged, not even a
+  // replay of an earlier attempt (its amount was right then, Beds24 may say otherwise now).
+  if (!beds24ConfirmsAmount(view, row.amountMinor)) {
+    const beds24Czk = beds24AmountMinor(view) / 100;
+    const blocked = await blockedFor(io, row, token, 'amount_mismatch', mismatchDetail(beds24Czk, row.amountMinor), beds24Czk);
+    // Said every day a charge is held back — the difference alert above fires once per amount.
+    await alertOnce(io, row, `mismatch-skip-${pragueDateOf(now)}`, msg.chargeSkippedMismatch(row, beds24Czk));
+    // A pay-link page opened before Beds24 changed must not stay payable.
+    const pages = await closeOpenLinkPages(io, row, actor);
+    if (pages === 'paid') return { outcome: 'already_paid' };
+    return blocked;
+  }
 
   // 3. An unanswered earlier attempt: record Stripe's answer, or retire it.
   let pending = row.pendingAttempt;
@@ -1111,27 +1187,57 @@ export async function openPayLink(
   if (lockIsFresh(io, row)) return { kind: 'page', page: 'busy', row };
 
   try {
+    let openPage: Awaited<ReturnType<PayLaterIo['stripe']['retrieveCheckoutSession']>> | null = null;
     if (row.openLinkSessionId) {
-      const s = await io.stripe.retrieveCheckoutSession(row.openLinkSessionId);
-      if (s.status === 'complete' && s.paymentStatus === 'paid' && s.paymentIntentId) {
-        const pi = await io.stripe.retrievePaymentIntent(s.paymentIntentId);
+      openPage = await io.stripe.retrieveCheckoutSession(row.openLinkSessionId);
+      if (openPage.status === 'complete' && openPage.paymentStatus === 'paid' && openPage.paymentIntentId) {
+        const pi = await io.stripe.retrievePaymentIntent(openPage.paymentIntentId);
         await settleFromStripe(io, row.id, pi, 'link', 'guest');
         return { kind: 'page', page: 'paid_now', row };
       }
-      if (s.status === 'open' && s.url && s.expiresAt * 1000 - now.getTime() > 5 * 60_000) {
-        return { kind: 'redirect', url: s.url };
-      }
     }
 
-    // Never let a guest pay for a booking that was just cancelled in Beds24.
+    // Beds24 first — also before reusing a page that is already open: never take money for a
+    // cancelled booking, one Beds24 shows paid, or an amount Beds24 doesn't confirm. If Beds24
+    // can't be read, the guest can't pay now (they see "try again shortly") and ops is told.
+    let view: BookingView;
     try {
-      const view = bookingView(row, await io.beds24.fetchBookings(row.bookingIds));
-      if (view.kind === 'cancelled') {
-        await closeCancelledBooking(io, row, view.subStatus, 'guest', { lockFreeBefore: staleBefore(io) });
-        return { kind: 'page', page: 'cancelled', row };
-      }
-    } catch {
-      // Beds24 unreachable: let the guest pay; a payment for a cancelled booking is refunded by ops.
+      view = bookingView(row, await io.beds24.fetchBookings(row.bookingIds));
+    } catch (err) {
+      await alertOnce(io, row, `link-beds24-${pragueDateOf(now)}`, msg.technical(row, 'pay link not opened — Beds24 could not be read', errText(err)));
+      return { kind: 'page', page: 'error', row };
+    }
+    if (view.kind === 'cancelled') {
+      await closeCancelledBooking(io, row, view.subStatus, 'guest', { lockFreeBefore: staleBefore(io) });
+      return { kind: 'page', page: 'cancelled', row };
+    }
+    if (view.kind === 'missing') {
+      await noteTechnical(io, row, 'pay link not opened — booking not found in Beds24', `ids ${view.missing.join(', ')}`);
+      return { kind: 'page', page: 'error', row };
+    }
+    const refuse =
+      paidInBeds24(view)
+        ? await blockedFor(io, row, null, 'beds24_shows_paid', `Beds24 deposit ${view.depositCzk} Kč of ${view.priceCzk} Kč`)
+        : !beds24ConfirmsAmount(view, row.amountMinor)
+          ? await blockedFor(
+              io,
+              row,
+              null,
+              'amount_mismatch',
+              mismatchDetail(beds24AmountMinor(view) / 100, row.amountMinor),
+              beds24AmountMinor(view) / 100,
+            )
+          : null;
+    if (refuse) {
+      // A page opened before Beds24 changed must not stay payable either.
+      const pages = await closeOpenLinkPages(io, row, 'guest');
+      if (pages === 'paid') return { kind: 'page', page: 'paid_now', row: (await io.repo.get(row.id)) ?? row };
+      await io.repo.addEvent(row.id, 'link_refused', 'guest', { reason: refuse.reason });
+      return { kind: 'page', page: 'error', row };
+    }
+
+    if (openPage && openPage.status === 'open' && openPage.url && openPage.expiresAt * 1000 - now.getTime() > 5 * 60_000) {
+      return { kind: 'redirect', url: openPage.url };
     }
 
     const base = payUrl(io, row);
@@ -1224,16 +1330,22 @@ export async function applyAdminAction(
       const reason = String(action.reason ?? '').trim();
       if (!Number.isFinite(amountMinor) || amountMinor < 100) return { ok: false, status: 400, error: 'Amount must be at least 1 Kč' };
       if (!reason) return { ok: false, status: 400, error: 'A reason is required' };
-      const mismatchStillOn =
-        row.attention === 'amount_mismatch' && row.beds24 && !sameAmount(row.beds24.priceCzk, amountMinor / 100);
-      const updated = await io.repo.patch(
-        scheduleId,
-        {
-          amountMinor,
-          ...(row.attention === 'amount_mismatch' && !mismatchStillOn ? { attention: null, attentionDetail: null } : {}),
-        },
-        lockFree,
-      );
+      // Does Beds24 say the new amount? Asked fresh (the last snapshot as a fallback). If it
+      // can't be told, the flag stays as it is. Either way the charge itself reads Beds24
+      // again and refuses any amount Beds24 doesn't confirm.
+      let beds24Minor: number | null = null;
+      const live = await readBooking(io, row);
+      if (live.kind === 'active') beds24Minor = beds24AmountMinor(live);
+      else if (live.kind === 'error' && row.beds24) beds24Minor = Math.round(row.beds24.priceCzk * 100);
+      const flag =
+        beds24Minor === null
+          ? {}
+          : beds24Minor !== amountMinor
+            ? { attention: 'amount_mismatch' as const, attentionDetail: mismatchDetail(beds24Minor / 100, amountMinor) }
+            : row.attention === 'amount_mismatch'
+              ? { attention: null, attentionDetail: null, retryNotBefore: null }
+              : {};
+      const updated = await io.repo.patch(scheduleId, { amountMinor, ...flag }, lockFree);
       if (!updated) return { ok: false, status: 409, error: 'The schedule is being charged or is closed — try again' };
       await io.repo.addEvent(scheduleId, 'amount_changed', adminEmail, { from: row.amountMinor, to: amountMinor, reason });
       // Any page opened for the old amount is closed (a payment that slipped through is flagged by settle).
@@ -1537,7 +1649,8 @@ async function checkAgainstBeds24(
 
   // What ops should look at — the most pressing problem wins.
   const reason = elsewhere.get(s.reservationNumber);
-  const mismatch = !sameAmount(priceCzk, s.amountMinor / 100);
+  const beds24Czk = beds24AmountMinor(view) / 100;
+  const mismatch = !beds24ConfirmsAmount(view, s.amountMinor);
   if (paidInBeds24(view)) {
     patch = { ...patch, attention: 'beds24_shows_paid', attentionDetail: `Beds24 deposit ${depositCzk} Kč of ${priceCzk} Kč` };
     await alertOnce(io, s, 'beds24-paid', msg.beds24ShowsPaid(s));
@@ -1548,14 +1661,25 @@ async function checkAgainstBeds24(
     await alertOnce(io, s, 'paid-elsewhere', msg.technical(s, 'already paid another way', `${reason}. Nothing is charged or cancelled until you check it.`));
     await io.addTask(s.reservationNumber, 'paylater-paid-elsewhere', `Pay later: ${reason}. If the guest has paid, use "Paid another way" in the drawer; otherwise reset the payment status.`);
   } else if (mismatch) {
-    patch = { ...patch, attention: 'amount_mismatch', attentionDetail: `Beds24 ${priceCzk} Kč, agreed ${formatCzk(s.amountMinor)}` };
-    await alertOnce(io, s, `mismatch-${priceCzk}`, msg.amountMismatch(s, priceCzk));
-    const tk = task.mismatch(priceCzk, formatCzk(s.amountMinor));
+    patch = { ...patch, attention: 'amount_mismatch', attentionDetail: mismatchDetail(beds24Czk, s.amountMinor) };
+    await alertOnce(io, s, `mismatch-${beds24Czk}`, msg.amountMismatch(s, beds24Czk));
+    const tk = task.mismatch(beds24Czk, formatCzk(s.amountMinor));
     await io.addTask(s.reservationNumber, tk.id, tk.text);
   } else if (s.attention === 'amount_mismatch' || s.attention === 'beds24_shows_paid' || s.attention === 'paid_elsewhere') {
-    patch = { ...patch, attention: null, attentionDetail: null };
+    patch = {
+      ...patch,
+      attention: null,
+      attentionDetail: null,
+      // The amounts agree again: a charge held back only by the mismatch may run this run.
+      ...(s.attention === 'amount_mismatch' ? { retryNotBefore: null } : {}),
+    };
   }
   await io.repo.patch(s.id, patch, { statusIn: OPEN });
+  // A pay-link page opened for the old amount must not stay payable.
+  if (mismatch && s.openLinkSessionId && !lockIsFresh(io, s)) {
+    const pages = await closeOpenLinkPages(io, s, actor);
+    if (typeof pages === 'object') await noteTechnical(io, s, 'pay-link page not closed after a price change', pages.error);
+  }
   return 'ok';
 }
 
@@ -1650,10 +1774,10 @@ async function recoverUnregistered(io: PayLaterIo, actor: string): Promise<{ rec
       const named = bookingIds.length > 0 ? bookingIds : ids;
       const b = await io.beds24.fetchBookings(named).catch(() => null);
       const live = named.map((id) => b?.get(id)).filter((r): r is Beds24Row => !!r && r.status !== 'cancelled');
-      const sum = live.reduce((acc, r) => acc + r.price, 0);
+      const sumMinor = live.reduce((acc, r) => acc + Math.round(r.price * 100), 0);
       if (!b) amountProblem = 'Beds24 could not be read to check the amount.';
       else if (live.length !== named.length) amountProblem = `Only ${live.length} of ${named.length} booking rows are active in Beds24.`;
-      else if (!sameAmount(sum, amountMinor / 100)) amountProblem = `Beds24 says ${sum} Kč, the guest agreed ${formatCzk(amountMinor)}.`;
+      else if (sumMinor !== amountMinor) amountProblem = `Beds24 says ${(sumMinor / 100).toLocaleString('cs-CZ')} Kč, the guest agreed ${formatCzk(amountMinor)}.`;
     }
 
     if (found && cards.length > 0 && amountMinor > 0 && !amountProblem) {

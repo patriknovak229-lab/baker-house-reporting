@@ -136,3 +136,14 @@ describe('review fixes (13 Nov)', () => {
   });
 });
 
+
+
+describe('watchdog and charges held for an admin (14 Dec)', () => {
+  it('a charge blocked by a Beds24 amount difference is not "overdue" — nobody lost a run', () => {
+    const now = new Date('2026-12-01T23:30:00Z'); // 2 h 30 min after the 6 h back-off ended
+    const held = { ...base, attempt1At: '2026-12-01T07:00:00.000Z', retryNotBefore: '2026-12-01T21:00:00.000Z', attention: 'amount_mismatch' as const };
+    expect(overdueSchedules([held], now, 'auto')).toEqual([]);
+    // Same timing without the hold is a lost run.
+    expect(overdueSchedules([{ ...held, attention: null }], now, 'auto')).toHaveLength(1);
+  });
+});

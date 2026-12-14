@@ -80,7 +80,7 @@ import {
   EARLY_CHECKIN_TIME,
   LATE_CHECKOUT_TIME,
 } from "@/utils/ratePerks";
-import type { PerkOverrides } from "@/utils/ratePerks";
+import type { PaidExtras, PerkOverrides } from "@/utils/ratePerks";
 import { apartmentRoom, reservationApartments } from "@/utils/reservationApartments";
 import { defaultMidStayDate, isMidStayDate } from "@/utils/midStayCleaning";
 import { addDays, carriersForIssue, errandRevealDate, isErrand, isErrandDue, type ErrandsSnapshot } from "@/utils/errands";
@@ -1522,17 +1522,21 @@ function PerksControl({
   override,
   onOverride,
   rooms,
+  paidExtras,
 }: {
   rate: RateType | null;
   reservationDate?: string | null;
   /** Reservation channel; passed through to autoRatePerks (no rate depends on it today). */
   channel?: string | null;
+  /** Early check-in / late checkout the guest paid for on the website. */
+  paidExtras?: PaidExtras;
   override: PerkOverrides | null | undefined;
   onOverride: (v: PerkOverrides) => void;
   /** Every apartment's room, on a multi-apartment reservation. */
   rooms?: string[];
 }) {
-  const auto = autoRatePerks(rate, reservationDate, channel);
+  const auto = autoRatePerks(rate, reservationDate, channel, paidExtras);
+  const rateOnly = autoRatePerks(rate, reservationDate, channel);
   const eff = effectiveRatePerks(auto, override);
   const ov: PerkOverrides = override ?? {};
 
@@ -1578,6 +1582,10 @@ function PerksControl({
           >
             manual · ↺ auto
           </button>
+        ) : paidExtras?.[field] && !rateOnly[field] ? (
+          <span className="text-[10px] font-medium text-emerald-600" title="Bought as a paid extra on the website">
+            paid on web
+          </span>
         ) : (
           <span className="text-[10px] text-gray-300">from rate</span>
         )}
@@ -1589,9 +1597,9 @@ function PerksControl({
 
   return (
     <div>
-      <p className="text-[11px] text-gray-400 mb-1">Perks (rate-based · manual overrides)</p>
+      <p className="text-[11px] text-gray-400 mb-1">Perks (rate-based · paid on web · manual overrides)</p>
       <p className="text-[10px] text-gray-400 mb-1.5">
-        Set by the rate. To add an early check-in or late checkout for this guest, use Stay requests
+        Set by the rate, or bought as a paid extra on the website. To add an early check-in or late checkout for this guest, use Stay requests
         under Reservation Management → Operations; for anything else a cleaner should do, an errand.
       </p>
       {rooms && rooms.length > 1 && hasAnyPerk(eff) && (
@@ -2578,7 +2586,7 @@ function StayRequests({
   const apartments = reservationApartments(reservation);
   const multiApartment = apartments.length > 1;
   const perks = effectiveRatePerks(
-    autoRatePerks(reservation.rateTypeOverride ?? reservation.rateType ?? null, reservation.reservationDate, reservation.channel),
+    autoRatePerks(reservation.rateTypeOverride ?? reservation.rateType ?? null, reservation.reservationDate, reservation.channel, reservation.paidExtras),
     reservation.perkOverrides,
   );
   const fromRate: Record<StayRequestKind, boolean> = {
@@ -6413,6 +6421,7 @@ export default function ReservationDrawer({
                     override={reservation.perkOverrides}
                     onOverride={(v) => onUpdate({ ...reservation, perkOverrides: v })}
                     rooms={reservationApartments(reservation).map((a) => a.room)}
+                    paidExtras={reservation.paidExtras}
                   />
                 )}
                 <p className="text-xs text-blue-700 bg-blue-50 border border-blue-200 rounded px-2.5 py-1.5">
@@ -6441,6 +6450,19 @@ export default function ReservationDrawer({
                     detected={reservation.rateType}
                     override={reservation.rateTypeOverride ?? null}
                     onOverride={(v) => onUpdate({ ...reservation, rateTypeOverride: v })}
+                  />
+                )}
+                {/* Website bookings: early check-in / late checkout bought as paid extras show
+                    here as "paid on web", and can be switched off (e.g. after a refund). */}
+                {showRatePlan && (
+                  <PerksControl
+                    rate={reservation.rateTypeOverride ?? reservation.rateType ?? null}
+                    reservationDate={reservation.reservationDate}
+                    channel={reservation.channel}
+                    override={reservation.perkOverrides}
+                    onOverride={(v) => onUpdate({ ...reservation, perkOverrides: v })}
+                    rooms={reservationApartments(reservation).map((a) => a.room)}
+                    paidExtras={reservation.paidExtras}
                   />
                 )}
                 {reservation.paymentStatus === "Partially Paid" && (

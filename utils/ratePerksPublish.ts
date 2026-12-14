@@ -29,7 +29,7 @@
 import { getRedis } from "@/utils/beds24Reservations";
 import { autoRatePerks, effectiveRatePerks, hasAnyPerk } from "@/utils/ratePerks";
 import { cleaningFeedNumbers } from "@/utils/reservationApartments";
-import type { PerkOverrides, RatePerks } from "@/utils/ratePerks";
+import type { PaidExtras, PerkOverrides, RatePerks } from "@/utils/ratePerks";
 import type { RateType, Reservation } from "@/types/reservation";
 
 type ReservationKey = Pick<Reservation, "reservationNumber" | "apartmentReservationNumbers">;
@@ -54,11 +54,12 @@ export async function publishRatePerksEntry(
   reservationDate: string | null | undefined,
   perkOverrides: PerkOverrides | undefined,
   channel?: string | null,
+  paidExtras?: PaidExtras | null,
 ): Promise<RatePerks | null> {
   const redis = getRedis();
   if (!redis) return null;
 
-  const perks = effectiveRatePerks(autoRatePerks(rate, reservationDate, channel), perkOverrides);
+  const perks = effectiveRatePerks(autoRatePerks(rate, reservationDate, channel, paidExtras), perkOverrides);
   const map = (await redis.get<Record<string, RatePerks>>(RATE_PERKS_KEY)) ?? {};
   // The rate map is keyed the same way; keep it in step so the cleaning app's
   // rate lookups don't lag a manual rate-type override.
@@ -73,6 +74,34 @@ export async function publishRatePerksEntry(
 
   await Promise.all([redis.set(RATE_PERKS_KEY, map), redis.set(RATE_TYPES_KEY, rateMap)]);
   return perks;
+}
+
+/**
+ * The authoritative pass's two maps (rate per booking number, effective perks
+ * per booking number) — pure, so the cleaning feed is testable. Same formula as
+ * every other perk consumer: rate perks ∪ paid website extras, then the
+ * operator override wins. Cancelled reservations publish nothing; a booking with
+ * no perk at all is left out of the perk map.
+ */
+export function buildRatePerksMaps(
+  reservations: Reservation[],
+  overrides: Record<string, { rateTypeOverride?: RateType | null; perkOverrides?: PerkOverrides } | undefined>,
+): { rateMap: Record<string, RateType>; perkMap: Record<string, RatePerks> } {
+  const rateMap: Record<string, RateType> = {};
+  const perkMap: Record<string, RatePerks> = {};
+  for (const r of reservations) {
+    if (r.isCancelled) continue;
+    const ov = overrides[r.reservationNumber];
+    const eff = ov?.rateTypeOverride ?? r.rateType ?? null;
+    const perks = effectiveRatePerks(autoRatePerks(eff, r.reservationDate, r.channel, r.paidExtras), ov?.perkOverrides);
+    // Under every apartment's own booking number too — that's how the cleaning
+    // app keys each apartment's cleaning (utils/reservationApartments).
+    for (const n of cleaningFeedNumbers(r)) {
+      if (eff) rateMap[n] = eff;
+      if (hasAnyPerk(perks)) perkMap[n] = perks;
+    }
+  }
+  return { rateMap, perkMap };
 }
 
 /**

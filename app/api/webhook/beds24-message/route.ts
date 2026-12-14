@@ -1481,9 +1481,9 @@ async function resolveRatePerks(
       console.warn(`[ai-review] perk lookup failed for ${reservationNumber}:`, err);
     }
   }
-  if (reservation?.rateType) {
+  if (reservation?.rateType || reservation?.paidExtras) {
     const eff = effectiveRatePerks(
-      autoRatePerks(reservation.rateType, reservation.reservationDate, reservation.channel),
+      autoRatePerks(reservation.rateType, reservation.reservationDate, reservation.channel, reservation.paidExtras),
       reservation.perkOverrides,
     );
     return { earlyCheckIn: eff.earlyCheckIn, lateCheckout: eff.lateCheckout };
@@ -1497,8 +1497,11 @@ async function resolveRatePerks(
           await readAllReservationOverrides<{ rateTypeOverride?: RateType; perkOverrides?: PerkOverrides }>()
         )[reservationNumber];
         const rateType = own?.rateTypeOverride ?? mapped.rateType;
-        if (rateType) {
-          const eff = effectiveRatePerks(autoRatePerks(rateType, mapped.reservationDate, mapped.channel), own?.perkOverrides);
+        if (rateType || mapped.paidExtras) {
+          const eff = effectiveRatePerks(
+            autoRatePerks(rateType, mapped.reservationDate, mapped.channel, mapped.paidExtras),
+            own?.perkOverrides,
+          );
           return { earlyCheckIn: eff.earlyCheckIn, lateCheckout: eff.lateCheckout };
         }
       }

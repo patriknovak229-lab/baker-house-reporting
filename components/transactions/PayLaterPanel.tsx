@@ -26,7 +26,7 @@ const STATUS: Record<WebPaymentStatus, { label: string; cls: string }> = {
 };
 
 const ATTENTION: Record<WebPaymentAttention, string> = {
-  amount_mismatch: "Beds24 price differs from the agreed amount. The agreed amount will be charged unless you change it.",
+  amount_mismatch: "Beds24 price differs from the agreed amount. Nothing is charged until they match — fix the price in Beds24, or change the agreed amount below.",
   beds24_shows_paid: "Beds24 shows this booking paid, but the card was never charged. Charging is blocked until you check it.",
   technical_error: "A technical problem. Nothing was charged by it; it is retried on every run.",
   needs_decision: "Declined twice and not cancelled automatically — decide below.",

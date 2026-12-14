@@ -48,7 +48,7 @@ function roomsOf(r: Reservation): string[] {
 }
 
 function perksOf(r: Reservation) {
-  return effectiveRatePerks(autoRatePerks(effectiveRateType(r), r.reservationDate), r.perkOverrides);
+  return effectiveRatePerks(autoRatePerks(effectiveRateType(r), r.reservationDate, r.channel, r.paidExtras), r.perkOverrides);
 }
 
 /** A real guest stay (drives clashes) — excludes blackouts, cancellations, and

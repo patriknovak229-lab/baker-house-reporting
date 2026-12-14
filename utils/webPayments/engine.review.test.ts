@@ -281,6 +281,7 @@ describe('#12 an amount change while an attempt is unanswered takes a fresh key'
     h.setNow(ATTEMPT1);
     await run();
     await applyAdminAction(h.io, id, { action: 'set_amount', amountCzk: 10000, reason: 'one night less' }, 'a');
+    h.beds24.rows.get(95000001)!.price = 10000; // ops shortened the stay in Beds24 too
     h.advance(5 * 60_000);
     expect(await chargeSchedule(h.io, id, 'manual', 'admin')).toMatchObject({ outcome: 'paid' });
     expect(h.stripe.createCalls).toEqual([`wp_${id}_1`, `wp_${id}_2`]);

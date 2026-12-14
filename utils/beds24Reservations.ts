@@ -15,6 +15,7 @@ import type { Reservation, Channel, Room, CleaningStatus, PaymentStatus, NonArri
 import { carryPriceBeforeCancel, parseCancellationFeeSuggestion, recoverCancelledPrice } from "@/utils/cancelledBooking";
 import { getAccessToken } from "@/utils/beds24Auth";
 import { detectRateType, isRateTypeInScope } from "@/utils/rateType";
+import { paidExtrasFromInfoItems } from "@/utils/ratePerks";
 import { deriveCancellationPolicy } from "@/utils/cancellationPolicy";
 import { deriveNationality, countryFromCodeOrLang } from "@/utils/nationalityUtils";
 import { readAllReservationOverrides } from "@/utils/reservationOverridesStore";
@@ -760,6 +761,8 @@ export function mapToReservation(b: Beds24Booking): Reservation {
   const guestNote = channel === "Direct-Web" && !isBlackout ? parseGuestNote(b.notes) : null;
   // Rate plan — only for current+future OTA stays (no backfill). Blackouts skip.
   const rateType = isBlackout ? undefined : deriveRateType(b, channel);
+  // Early check-in / late checkout bought on the website (Beds24 info items).
+  const paidExtras = isBlackout ? undefined : paidExtrasFromInfoItems(b.infoItems);
 
   // Cancellation policy. Skipped for blackouts (no guest, nothing to cancel)
   // and for cancelled bookings — Beds24 overwrites Booking.com's apiMessage
@@ -822,6 +825,7 @@ export function mapToReservation(b: Beds24Booking): Reservation {
     commissionAmount,
     paymentChargeAmount,
     ...(rateType ? { rateType } : {}),
+    ...(paidExtras ? { paidExtras } : {}),
     ...(cancellationPolicy ? { cancellationPolicy } : {}),
     ...(b.status ? { status: b.status } : {}),
     ...(isCancelled ? { isCancelled: true } : {}),
