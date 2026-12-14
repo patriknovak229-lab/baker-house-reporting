@@ -297,7 +297,7 @@ const CATEGORY_TOOLTIP_LABEL: Record<IssueCategory, string> = {
   repair: "Repair",
   invoice: "Invoice task",
   cleaning: "Mid-stay cleaning",
-  special: "Room task — cleaners",
+  special: "Errand for the cleaner",
   facility: "Room task — facility",
   earlyCheckin: "Early check-in request",
   lateCheckout: "Late checkout request",

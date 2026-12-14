@@ -965,7 +965,10 @@ export default function TransactionsPage() {
     const today = pragueToday();
     return allUpcomingUnresolved.filter((x) => {
       const cat = x.issue.category ?? "problem";
-      if (cat === "earlyCheckin" || cat === "lateCheckout") return false;
+      // Stay requests (early check-in, late checkout, mid-stay cleaning) are
+      // standard parts of the stay, not to-dos: the cleaner sees them on the
+      // day and there is nothing to resolve (utils/stayRequests.ts).
+      if (cat === "earlyCheckin" || cat === "lateCheckout" || cat === "cleaning") return false;
       if (cat === "invoice" && x.overdue) return false;
       // An invoice the cron will send by itself is an FYI, not a to-do. Listing
       // it buried the rows that DO need a human — "put wine in the room", an
@@ -3208,7 +3211,7 @@ export default function TransactionsPage() {
                       repair: "Repair",
                       invoice: "Send Invoice",
                       cleaning: "Mid-stay Cleaning",
-                      special: "Room Task — cleaners",
+                      special: "Errand for the cleaner",
                       facility: "Room Task — facility",
                       earlyCheckin: "Early Check-in Request",
                       lateCheckout: "Late Checkout Request",

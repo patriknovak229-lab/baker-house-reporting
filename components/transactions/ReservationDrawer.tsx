@@ -83,7 +83,15 @@ import {
 import type { PerkOverrides } from "@/utils/ratePerks";
 import { apartmentRoom, reservationApartments } from "@/utils/reservationApartments";
 import { defaultMidStayDate, isMidStayDate } from "@/utils/midStayCleaning";
-import { carriersForIssue, errandRevealDate, isErrand, isErrandDue, type ErrandsSnapshot } from "@/utils/errands";
+import { addDays, carriersForIssue, errandRevealDate, isErrand, isErrandDue, type ErrandsSnapshot } from "@/utils/errands";
+import {
+  STAY_REQUEST_KINDS,
+  activeStayRequests,
+  buildStayRequest,
+  canAddStayRequest,
+  canHaveMidStayCleaning,
+  type StayRequestKind,
+} from "@/utils/stayRequests";
 
 /**
  * Best guest address to bill to. Mirrors `sanitizeInvoiceEmail` in
@@ -1099,7 +1107,7 @@ function TaskKindHeader({ kind }: { kind: "admin" | "ops" }) {
       </div>
       <p className={`text-[11px] mt-1 ${ops ? "text-purple-800" : "text-slate-600"}`}>
         {ops
-          ? "Room-level work. Cleaner-facing tasks appear on this stay's cleaning in the cleaning app."
+          ? "Everything here reaches the cleaners: an errand, or one of the standard stay requests."
           : "Never reaches a cleaner. Shows up as a pending task in the Transactions overview."}
       </p>
     </div>
@@ -1583,8 +1591,8 @@ function PerksControl({
     <div>
       <p className="text-[11px] text-gray-400 mb-1">Perks (rate-based · manual overrides)</p>
       <p className="text-[10px] text-gray-400 mb-1.5">
-        Set by the rate. To ask a cleaner for something on this stay, add a room task under
-        Reservation Management → Operations.
+        Set by the rate. To add an early check-in or late checkout for this guest, use Stay requests
+        under Reservation Management → Operations; for anything else a cleaner should do, an errand.
       </p>
       {rooms && rooms.length > 1 && hasAnyPerk(eff) && (
         <p className="text-[10px] text-purple-600 mb-1.5">
@@ -2054,7 +2062,7 @@ const CATEGORY_CONFIG: Record<IssueCategory, {
   // label carry over with no migration. Purple is kept on purpose: cleaners
   // already read purple as "something extra to prepare" in the cleaning app.
   special: {
-    label: "Room Task — cleaners",
+    label: "Errand for the cleaner",
     badgeBg: "bg-purple-500",
     cardBg: "bg-purple-50",
     cardBorder: "border-purple-100",
@@ -2110,8 +2118,9 @@ const CATEGORY_CONFIG: Record<IssueCategory, {
  *                the generic problem, facility/equipment room tasks, and the
  *                booking actions (non-arrival, shorten stay) that sit
  *                alongside them.
- *   OPERATIONS — everything here reaches the cleaning app: `special`
- *                (cleaners), mid-stay cleaning, early check-in, late checkout.
+ *   OPERATIONS — everything here reaches the cleaning app: the errand
+ *                (`special`, ErrandBox) and the three stay requests — early
+ *                check-in, late checkout, mid-stay cleaning (StayRequests).
  *                `facility` used to sit here too, which is how "I logged it and
  *                the cleaner never saw it" kept happening — so Operations now
  *                means "the cleaner sees it", with no exceptions.
@@ -2121,60 +2130,24 @@ const CATEGORY_KIND: Record<IssueCategory, "admin" | "ops"> = {
   repair: "admin",
   facility: "admin",
   invoice: "admin",
-  // Order matters: KIND_CATEGORIES derives from it, and the FIRST entry of each
-  // kind is what a fresh form defaults to. The cleaner-facing room task leads
-  // because it is the common case.
+  // Order matters for admin: ADMIN_CATEGORIES derives from it, and its first
+  // entry is what a fresh admin form defaults to.
   special: "ops",
   cleaning: "ops",
   earlyCheckin: "ops",
   lateCheckout: "ops",
 };
 
-/** Operations categories the cleaning app is (or will be) fed. */
-const CLEANER_FACING: ReadonlySet<IssueCategory> = new Set<IssueCategory>([
-  "special",
-  "cleaning",
-  "earlyCheckin",
-  "lateCheckout",
-]);
+/** Admin task types, in the order the form offers them — the first is the
+ *  default. Operations has no category picker any more: the errand and the
+ *  three stay requests each have their own control (ErrandBox, StayRequests). */
+const ADMIN_CATEGORIES: IssueCategory[] = (Object.keys(CATEGORY_KIND) as IssueCategory[]).filter(
+  (c) => CATEGORY_KIND[c] === "admin",
+);
 
-const KIND_CATEGORIES: Record<"admin" | "ops", IssueCategory[]> = {
-  admin: (Object.keys(CATEGORY_KIND) as IssueCategory[]).filter((c) => CATEGORY_KIND[c] === "admin"),
-  ops: (Object.keys(CATEGORY_KIND) as IssueCategory[]).filter((c) => CATEGORY_KIND[c] === "ops"),
-};
+/** Admin categories where the note IS the task, so free text is required. */
+const TEXT_REQUIRED: ReadonlySet<IssueCategory> = new Set<IssueCategory>(["problem", "repair", "facility"]);
 
-/** One line under the category pills saying exactly what happens to the task.
- *  Early/late: the cleaner's fixed Czech line is what an EMPTY note shows, so
- *  the operator knows a note replaces it (cleaning app, cleaning-schedule.ts). */
-const TASK_HELP: Partial<Record<IssueCategory, string>> = {
-  special: "The assigned cleaner reads this text as written — write it in Czech.",
-  cleaning:
-    "Adds this cleaning to the cleaning app on the date below — the text becomes its note. Deleting the task removes the cleaning; resolving it keeps it.",
-  earlyCheckin: `Shown to the cleaner when someone checks out that same day. Your text replaces the standard "Host přijíždí ve ${EARLY_CHECKIN_TIME}" — write it in Czech with the time, or leave it empty.`,
-  lateCheckout: `Shown to the cleaner of the check-out clean. Your text replaces the standard "Neuklízet před ${LATE_CHECKOUT_TIME}" — write it in Czech with the time, or leave it empty.`,
-  facility: "Stays in this app — the cleaner never sees it. For something a cleaner should do, use Room Task — cleaners under Operations.",
-};
-
-/** Tied to a room, so a multi-apartment reservation asks which apartment —
- *  every Operations task, plus the Admin-side facility task. */
-const isRoomLevel = (c: IssueCategory) => CATEGORY_KIND[c] === "ops" || c === "facility";
-
-/** Categories where the note IS the task, so free text is required. */
-const TEXT_REQUIRED: ReadonlySet<IssueCategory> = new Set<IssueCategory>([
-  "problem",
-  "repair",
-  "special",
-  "facility",
-]);
-
-/**
- * One task list + its entry form, for a single kind (Admin or Operations).
- *
- * Extracted from the old single "Issue Log" so the two kinds can sit in
- * separate blocks without duplicating ~120 lines of JSX. Each block owns its
- * OWN draft state — otherwise typing an operational task would bleed into the
- * admin form and vice versa.
- */
 /**
  * Where a before-arrival room task (an errand, utils/errands.ts) stands, for
  * its row: who got it, when it will reach someone, or that nobody is on site.
@@ -2213,71 +2186,685 @@ function ErrandStatus({
     </p>
   );
 }
+/** Small chip on a task row: apartment, timing, "operator only". */
+function RowChip({ children, title, muted }: { children: React.ReactNode; title?: string; muted?: boolean }) {
+  return (
+    <span
+      title={title}
+      className={`inline-flex items-center rounded px-1 py-px text-[9px] font-semibold uppercase tracking-wide ${
+        muted ? "bg-gray-100 text-gray-500" : "bg-white/70 border border-current/20 text-gray-600"
+      }`}
+    >
+      {children}
+    </span>
+  );
+}
 
-function TaskBlock({
-  kind,
+/** "K.103" / "All apartments" for a task on a multi-apartment reservation,
+ *  null for a single apartment (nothing to tell apart). */
+function apartmentLabel(reservation: Reservation, issue: Issue): string | null {
+  if (issue.apartment) return apartmentRoom(reservation, issue.apartment) ?? issue.apartment;
+  return reservationApartments(reservation).length > 1 ? "All apartments" : null;
+}
+
+/** Which apartment a task is for, on a multi-apartment reservation: its
+ *  booking number, or "all". */
+function ApartmentPicker({
+  reservation,
+  value,
+  onChange,
+}: {
+  reservation: Reservation;
+  value: string | null;
+  onChange: (v: string) => void;
+}) {
+  const options = [
+    { value: "all", label: "All apartments", hint: "Every apartment of this reservation" },
+    ...reservationApartments(reservation).map((a) => ({ value: a.reservationNumber, label: a.room, hint: a.reservationNumber })),
+  ];
+  return (
+    <div className="flex gap-1.5 flex-wrap">
+      {options.map((o) => (
+        <button
+          key={o.value}
+          type="button"
+          title={o.hint}
+          onClick={() => onChange(o.value)}
+          className={`px-2.5 py-1 rounded-full text-xs font-medium border transition-colors ${
+            value === o.value
+              ? "bg-gray-800 text-white border-transparent"
+              : "bg-white text-gray-500 border-gray-200 hover:border-gray-300"
+          }`}
+        >
+          {o.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/** One logged task — an errand or an admin task — with Resolve / Delete. */
+function TaskRow({
+  issue,
+  chips,
+  status,
+  onToggleResolved,
+  onDelete,
+}: {
+  issue: Issue;
+  chips?: React.ReactNode;
+  status: React.ReactNode;
+  onToggleResolved: (id: string) => void;
+  onDelete: (id: string) => void;
+}) {
+  const cfg = CATEGORY_CONFIG[issue.category ?? "problem"];
+  return (
+    <div
+      className={`rounded-md border px-3 py-2.5 ${
+        issue.resolved ? "border-gray-100 bg-gray-50" : `${cfg.cardBorder} ${cfg.cardBg}`
+      }`}
+    >
+      <div className="flex items-start gap-2">
+        <span className={`mt-0.5 shrink-0 inline-flex items-center justify-center w-5 h-5 rounded-full text-white ${cfg.badgeBg}`}>
+          {cfg.icon}
+        </span>
+        <div className="flex-1 min-w-0">
+          <p className={`text-xs font-semibold mb-0.5 flex items-center gap-1.5 flex-wrap ${issue.resolved ? "text-gray-400" : "text-gray-500"}`}>
+            {cfg.label}
+            {!issue.resolved && chips}
+          </p>
+          {issue.text && (
+            <p className={`text-sm ${issue.resolved ? "line-through text-gray-400" : "text-gray-800"}`}>{issue.text}</p>
+          )}
+          {status}
+        </div>
+        <div className="flex items-center gap-1 shrink-0">
+          <button
+            onClick={() => onToggleResolved(issue.id)}
+            className={`text-[11px] px-2 py-1 rounded border font-medium transition-colors ${
+              issue.resolved
+                ? "border-gray-200 text-gray-500 hover:border-green-300 hover:text-green-600"
+                : "border-green-200 text-green-700 bg-green-50 hover:bg-green-100"
+            }`}
+          >
+            {issue.resolved ? "Reopen" : "Resolve"}
+          </button>
+          <button
+            onClick={() => onDelete(issue.id)}
+            className="p-1 text-gray-300 hover:text-red-400 transition-colors"
+            title="Delete"
+          >
+            <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+            </svg>
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** A numbered step label in the errand form, so what to do next is obvious. */
+function Step({ n, children }: { n: number; children: React.ReactNode }) {
+  return (
+    <p className="flex items-center gap-1.5 text-xs font-semibold text-gray-700 mb-1">
+      <span className="inline-flex items-center justify-center w-4 h-4 rounded-full bg-purple-600 text-[10px] font-bold text-white">
+        {n}
+      </span>
+      {children}
+    </p>
+  );
+}
+
+/**
+ * The errand for a cleaner: free text for anything a cleaner should do for
+ * this guest. Always open, in numbered steps with one obvious button — the old
+ * form hid it behind "Add room task / request" and then a category pill.
+ *
+ * Before arrival (the default) it is an errand on the arrival day, handed the
+ * day before to whoever cleans the room or is on site (cleaning app,
+ * errands.ts). During the stay it goes on the stay's next cleaning
+ * (placeOpsTasks). Stored as category `special`.
+ */
+function ErrandBox({
   reservation,
   errands,
   onAdd,
   onToggleResolved,
   onDelete,
 }: {
-  kind: "admin" | "ops";
   reservation: Reservation;
   errands?: ErrandsSnapshot | null;
   onAdd: (issue: Issue) => void;
   onToggleResolved: (id: string) => void;
   onDelete: (id: string) => void;
 }) {
-  const categories = KIND_CATEGORIES[kind];
-  // Once the guest has arrived there is no "before arrival" left: default to
-  // the next cleaning of the stay instead (and the prep option is disabled).
+  const today = errands?.today ?? pragueToday();
+  // Once the guest has arrived there is no "before arrival" left.
   const arrived = reservation.checkInDate < pragueToday();
-  const defaultTiming: "prep" | "after" = arrived ? "after" : "prep";
-  /** A room task's date follows its timing — arrival for an errand, the
-   *  check-out clean otherwise — so the operator never sets one by hand. */
-  const timingDate = (t: "prep" | "after") =>
-    t === "after" ? reservation.checkOutDate : reservation.checkInDate;
-  const initialDate = (cat: IssueCategory) =>
-    cat === "special" ? timingDate(defaultTiming) : defaultIssueDate(cat, reservation);
-  const [category, setCategory] = useState<IssueCategory>(categories[0]);
   const [text, setText] = useState("");
-  const [date, setDate] = useState(() => initialDate(categories[0]));
-  const [timing, setTiming] = useState<"prep" | "after">(defaultTiming);
-  // Multi-apartment reservations: which apartment a room task is for, as that
-  // apartment's booking number, or "all". null = not chosen yet — the operator
-  // has to choose, so towels for one room don't land in all of them by default.
+  const [timing, setTiming] = useState<"prep" | "after">(arrived ? "after" : "prep");
+  // null = not chosen yet: towels for one room must not land in all of them by default.
+  const [apartment, setApartment] = useState<string | null>(null);
+  const [saved, setSaved] = useState(false);
+  const multiApartment = reservationApartments(reservation).length > 1;
+
+  const rows = (reservation.issues ?? [])
+    .filter((i) => i.category === "special")
+    .sort((a, b) => Number(a.resolved) - Number(b.resolved) || a.createdAt.localeCompare(b.createdAt));
+
+  const missing = !text.trim()
+    ? "Write what the cleaner should do first"
+    : multiApartment && apartment == null
+    ? "Pick the apartment first"
+    : null;
+
+  function submit() {
+    if (missing) return;
+    onAdd({
+      id: Date.now().toString(),
+      category: "special",
+      text: text.trim(),
+      // Placement never reads this date (the timing decides); it only orders the
+      // pending-tasks list, so it follows the timing.
+      actionableDate: timing === "after" ? reservation.checkOutDate : reservation.checkInDate,
+      resolved: false,
+      createdAt: new Date().toISOString(),
+      timing,
+      ...(multiApartment && apartment && apartment !== "all" ? { apartment } : {}),
+    });
+    setText("");
+    setApartment(null);
+    setTiming(arrived ? "after" : "prep");
+    setSaved(true);
+    setTimeout(() => setSaved(false), 2500);
+  }
+
+  const whenStep = multiApartment ? 3 : 2;
+
+  return (
+    <div className="rounded-lg border-2 border-purple-200 bg-white p-3">
+      <div className="flex items-start gap-2">
+        <span className="mt-0.5 shrink-0 inline-flex items-center justify-center w-6 h-6 rounded-full bg-purple-600 text-white text-sm font-bold">
+          !
+        </span>
+        <div>
+          <h5 className="text-sm font-bold text-purple-900">Errand for the cleaner</h5>
+          <p className="text-[11px] text-purple-700">
+            Anything a cleaner should do for this guest — a bottle of wine, extra towels, restock the minibar.
+          </p>
+        </div>
+      </div>
+
+      {rows.length > 0 && (
+        <div className="space-y-2 mt-2.5">
+          {rows.map((issue) => {
+            const room = apartmentLabel(reservation, issue);
+            return (
+              <TaskRow
+                key={issue.id}
+                issue={issue}
+                onToggleResolved={onToggleResolved}
+                onDelete={onDelete}
+                chips={
+                  <>
+                    <RowChip>{issue.timing === "after" ? "during the stay" : "before arrival"}</RowChip>
+                    {room && <RowChip title="Which apartment of this reservation it is for">{room}</RowChip>}
+                  </>
+                }
+                status={
+                  issue.resolved ? (
+                    <p className="text-[11px] text-gray-400 mt-0.5">Done</p>
+                  ) : isErrand(issue) && reservation.checkInDate >= today ? (
+                    <ErrandStatus issue={issue} reservation={reservation} errands={errands} />
+                  ) : (
+                    <p className="text-[11px] text-gray-500 mt-0.5">
+                      {issue.timing === "after"
+                        ? `On the next cleaning of the stay — the check-out clean on ${formatDate(reservation.checkOutDate)} at the latest`
+                        : `Errand on ${formatDate(reservation.checkInDate)}`}
+                    </p>
+                  )
+                }
+              />
+            );
+          })}
+        </div>
+      )}
+
+      <div className="mt-3 space-y-3">
+        <div>
+          <Step n={1}>What should the cleaner do?</Step>
+          <textarea
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            rows={2}
+            placeholder="e.g. Připravit láhev vína · Navíc ručníky · Doplnit minibar"
+            className="w-full border border-gray-200 rounded-md px-3 py-2 text-sm text-gray-800 placeholder-gray-300 focus:outline-none focus:ring-2 focus:ring-purple-400 resize-none"
+          />
+          <p className="text-[10px] text-gray-400">Write it in Czech — the cleaner reads it exactly as written.</p>
+        </div>
+
+        {multiApartment && (
+          <div>
+            <Step n={2}>Which apartment?</Step>
+            <ApartmentPicker reservation={reservation} value={apartment} onChange={setApartment} />
+          </div>
+        )}
+
+        <div>
+          <Step n={whenStep}>When?</Step>
+          <div className="inline-flex rounded-lg border border-gray-200 bg-gray-50 p-0.5">
+            {([
+              ["prep", "Before arrival"],
+              ["after", "During the stay"],
+            ] as const).map(([value, label]) => {
+              const off = value === "prep" && arrived;
+              return (
+                <button
+                  key={value}
+                  type="button"
+                  disabled={off}
+                  title={off ? "The guest has already arrived" : undefined}
+                  onClick={() => setTiming(value)}
+                  className={`px-3 py-1 rounded-md text-xs font-medium transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
+                    timing === value ? "bg-white text-purple-800 shadow-sm" : "text-gray-500 hover:text-gray-700"
+                  }`}
+                >
+                  {label}
+                </button>
+              );
+            })}
+          </div>
+          {/* Says exactly where it goes — replaces a date field placement never read. */}
+          <p className="mt-1.5 text-[11px] leading-snug text-purple-800 bg-purple-50 border border-purple-100 rounded px-2 py-1.5">
+            {timing === "prep" ? (
+              <>
+                Done on the arrival day, <b>{formatDate(reservation.checkInDate)}</b>. On{" "}
+                {formatDate(errandRevealDate(reservation.checkInDate))} it goes to whoever cleans{" "}
+                {multiApartment ? "the apartment" : reservation.room} that day, otherwise to a cleaner who is on site
+                for another cleaning. If nobody is, you get an alert on the Transactions page.
+              </>
+            ) : (
+              <>
+                Goes on the next cleaning during the stay: a mid-stay clean if there is one, otherwise the check-out
+                clean on <b>{formatDate(reservation.checkOutDate)}</b>.
+              </>
+            )}
+          </p>
+        </div>
+
+        <div>
+          <button
+            type="button"
+            onClick={submit}
+            disabled={!!missing}
+            className="w-full rounded-lg bg-purple-600 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-purple-700 disabled:cursor-not-allowed disabled:bg-purple-300"
+          >
+            {saved ? "Errand added ✓" : "Add errand"}
+          </button>
+          {missing && !saved && <p className="mt-1 text-center text-[10px] text-gray-400">{missing}</p>}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** Id + creation time for a task added from a click (same scheme as every
+ *  other task in the drawer: the millisecond timestamp is the id). */
+function newTaskStamp(): { id: string; nowIso: string } {
+  const now = new Date();
+  return { id: String(now.getTime()), nowIso: now.toISOString() };
+}
+
+/** Copy for the three stay-request tiles. `cleanerSees` is the cleaning app's
+ *  fixed Czech line — what the cleaner reads when no note is attached. */
+const STAY_TILES: Record<
+  StayRequestKind,
+  { label: string; time: string; cleanerSees: string | null; hint: string; placeholder: string; on: string; off: string; dot: string }
+> = {
+  earlyCheckin: {
+    label: "Early check-in",
+    time: `from ${EARLY_CHECKIN_TIME}`,
+    cleanerSees: `Host přijíždí ve ${EARLY_CHECKIN_TIME}`,
+    hint: `Early check-in from ${EARLY_CHECKIN_TIME}. The cleaner sees it when someone checks out of the room that same day.`,
+    placeholder: "e.g. Host přijíždí v 11:00",
+    on: "border-teal-500 bg-teal-500 text-white",
+    off: "hover:border-teal-300 hover:bg-teal-50",
+    dot: "bg-teal-500",
+  },
+  lateCheckout: {
+    label: "Late checkout",
+    time: `until ${LATE_CHECKOUT_TIME}`,
+    cleanerSees: `Neuklízet před ${LATE_CHECKOUT_TIME}`,
+    hint: `Late checkout until ${LATE_CHECKOUT_TIME}. The cleaner sees it on the check-out clean.`,
+    placeholder: "e.g. Host odjíždí ve 14:00",
+    on: "border-orange-500 bg-orange-500 text-white",
+    off: "hover:border-orange-300 hover:bg-orange-50",
+    dot: "bg-orange-500",
+  },
+  cleaning: {
+    label: "Mid-stay cleaning",
+    time: "pick the night",
+    cleanerSees: null,
+    hint: "A cleaning on a night of the stay. It appears in the cleaning app straight away.",
+    placeholder: "e.g. Vyměnit ručníky a povlečení",
+    on: "border-blue-500 bg-blue-500 text-white",
+    off: "hover:border-blue-300 hover:bg-blue-50",
+    dot: "bg-blue-500",
+  },
+};
+
+/**
+ * The three standard things a stay can have: early check-in, late checkout, a
+ * mid-stay cleaning. One click adds it with the standard time and that's all it
+ * does — no date to set, nothing to resolve; the cleaner sees it on the day. A
+ * note is optional and replaces the cleaner's fixed line.
+ *
+ * Shows a rate-granted perk (Payment → Perks) as already on, so nobody adds a
+ * late checkout the Weekly rate already includes — clicking it then only adds a
+ * note. Turning a rate perk OFF stays in Perks.
+ */
+function StayRequests({
+  reservation,
+  onAdd,
+  onUpdateIssue,
+  onDelete,
+}: {
+  reservation: Reservation;
+  onAdd: (issue: Issue) => void;
+  onUpdateIssue: (issue: Issue) => void;
+  onDelete: (id: string) => void;
+}) {
+  const apartments = reservationApartments(reservation);
+  const multiApartment = apartments.length > 1;
+  const perks = effectiveRatePerks(
+    autoRatePerks(reservation.rateTypeOverride ?? reservation.rateType ?? null, reservation.reservationDate, reservation.channel),
+    reservation.perkOverrides,
+  );
+  const fromRate: Record<StayRequestKind, boolean> = {
+    earlyCheckin: perks.earlyCheckIn,
+    lateCheckout: perks.lateCheckout,
+    cleaning: false,
+  };
+
+  // The one extra step some requests need: a night (mid-stay), an apartment
+  // (multi-apartment) or a note (a perk the rate already includes).
+  const [panel, setPanel] = useState<StayRequestKind | null>(null);
+  const [note, setNote] = useState("");
+  const [date, setDate] = useState(() => defaultMidStayDate(reservation));
+  const [apartment, setApartment] = useState<string | null>(null);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editText, setEditText] = useState("");
+
+  function add(kind: StayRequestKind, extra: { note?: string; date?: string; apartment?: string | null } = {}) {
+    onAdd(buildStayRequest(kind, reservation, { ...newTaskStamp(), ...extra }));
+  }
+
+  function clickTile(kind: StayRequestKind) {
+    if (!canAddStayRequest(reservation, kind, apartments.length)) return;
+    const rateOnly = fromRate[kind] && activeStayRequests(reservation, kind).length === 0;
+    if (kind === "cleaning" || multiApartment || rateOnly) {
+      setPanel(kind);
+      setNote("");
+      setDate(defaultMidStayDate(reservation));
+      setApartment(null);
+      return;
+    }
+    add(kind); // the whole job: standard time, no note
+  }
+
+  const noteOnly = panel != null && fromRate[panel];
+  const panelProblem =
+    panel == null
+      ? null
+      : panel === "cleaning" && !isMidStayDate(reservation, date)
+      ? "Pick a night after check-in and before check-out"
+      : multiApartment && apartment == null
+      ? "Pick the apartment"
+      : noteOnly && !note.trim()
+      ? "The rate already includes it — write the note to add"
+      : null;
+
+  function submitPanel() {
+    if (!panel || panelProblem) return;
+    add(panel, {
+      note,
+      date: panel === "cleaning" ? date : undefined,
+      apartment: apartment && apartment !== "all" ? apartment : null,
+    });
+    setPanel(null);
+  }
+
+  function saveNote(issue: Issue) {
+    onUpdateIssue({ ...issue, text: editText.trim() });
+    setEditingId(null);
+  }
+
+  function remove(issue: Issue) {
+    if (
+      issue.category === "cleaning" &&
+      !window.confirm(`Remove the mid-stay cleaning on ${formatDate(issue.actionableDate)}? It disappears from the cleaning app.`)
+    )
+      return;
+    onDelete(issue.id);
+  }
+
+  const rows = STAY_REQUEST_KINDS.flatMap((kind) =>
+    activeStayRequests(reservation, kind).sort((a, b) => a.actionableDate.localeCompare(b.actionableDate)),
+  );
+
+  return (
+    <div className="mt-3 rounded-lg border border-gray-200 bg-gray-50/70 p-3">
+      <div className="flex items-baseline justify-between gap-2 flex-wrap">
+        <h5 className="text-sm font-bold text-gray-800">Stay requests</h5>
+        <span className="text-[10px] font-semibold uppercase tracking-wide text-gray-400">standard · one click</span>
+      </div>
+      <p className="text-[11px] text-gray-500 mt-0.5">
+        Click to add it with the standard time — the cleaner sees it on the day.
+      </p>
+
+      <div className="grid grid-cols-3 gap-2 mt-2">
+        {STAY_REQUEST_KINDS.map((kind) => {
+          const tile = STAY_TILES[kind];
+          const active = activeStayRequests(reservation, kind);
+          const on = active.length > 0 || fromRate[kind];
+          const addable = canAddStayRequest(reservation, kind, apartments.length);
+          const sub =
+            kind === "cleaning" && !canHaveMidStayCleaning(reservation)
+              ? "stay too short"
+              : kind === "cleaning" && active.length > 0
+              ? active.map((i) => formatDate(i.actionableDate)).join(", ")
+              : active.length === 0 && fromRate[kind]
+              ? `${tile.time} · in the rate`
+              : tile.time;
+          return (
+            <button
+              key={kind}
+              type="button"
+              disabled={!addable}
+              onClick={() => clickTile(kind)}
+              title={tile.hint}
+              className={`rounded-lg border-2 px-2.5 py-2 text-left transition-colors disabled:cursor-default ${
+                on ? tile.on : `border-gray-200 bg-white text-gray-700 ${addable ? tile.off : "opacity-50"}`
+              } ${panel === kind ? "ring-2 ring-gray-400 ring-offset-1" : ""}`}
+            >
+              <span className="block text-xs font-bold">
+                {on ? "✓ " : "+ "}
+                {tile.label}
+              </span>
+              <span className={`block text-[10px] mt-0.5 ${on ? "text-white/85" : "text-gray-400"}`}>{sub}</span>
+            </button>
+          );
+        })}
+      </div>
+
+      {panel && (
+        <div className="mt-2 rounded-md border border-gray-200 bg-white p-2.5 space-y-2">
+          <p className="text-xs font-semibold text-gray-700">
+            {noteOnly
+              ? `${STAY_TILES[panel].label} ${STAY_TILES[panel].time} is already in the rate — add a note for the cleaner`
+              : panel === "cleaning"
+              ? "Mid-stay cleaning"
+              : `${STAY_TILES[panel].label} ${STAY_TILES[panel].time}`}
+          </p>
+          {panel === "cleaning" && (
+            <div>
+              <label className="text-[11px] text-gray-500 block mb-1">Which night?</label>
+              <input
+                type="date"
+                value={date}
+                min={addDays(reservation.checkInDate, 1)}
+                max={addDays(reservation.checkOutDate, -1)}
+                onChange={(e) => setDate(e.target.value)}
+                className="border border-gray-200 rounded-md px-2.5 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-blue-400"
+              />
+            </div>
+          )}
+          {multiApartment && (
+            <div>
+              <label className="text-[11px] text-gray-500 block mb-1">Which apartment?</label>
+              <ApartmentPicker reservation={reservation} value={apartment} onChange={setApartment} />
+            </div>
+          )}
+          <div>
+            <label className="text-[11px] text-gray-500 block mb-1">
+              Note for the cleaner{noteOnly ? "" : " (optional, in Czech)"}
+            </label>
+            <input
+              value={note}
+              onChange={(e) => setNote(e.target.value)}
+              onKeyDown={(e) => e.key === "Enter" && submitPanel()}
+              placeholder={STAY_TILES[panel].placeholder}
+              className="w-full border border-gray-200 rounded-md px-2.5 py-1.5 text-sm placeholder-gray-300 focus:outline-none focus:ring-2 focus:ring-indigo-400"
+            />
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={submitPanel}
+              disabled={!!panelProblem}
+              className="rounded-md bg-gray-800 px-4 py-1.5 text-sm font-medium text-white hover:bg-gray-900 disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              Add
+            </button>
+            <button type="button" onClick={() => setPanel(null)} className="px-2 py-1.5 text-sm text-gray-400 hover:text-gray-600">
+              Cancel
+            </button>
+            {panelProblem && <span className="text-[10px] text-gray-400">{panelProblem}</span>}
+          </div>
+        </div>
+      )}
+
+      {rows.length > 0 && (
+        <div className="mt-2 space-y-1.5">
+          {rows.map((issue) => {
+            const kind = issue.category as StayRequestKind;
+            const tile = STAY_TILES[kind];
+            const room = apartmentLabel(reservation, issue);
+            const editing = editingId === issue.id;
+            return (
+              <div key={issue.id} className="flex items-start gap-2 rounded-md border border-gray-200 bg-white px-2.5 py-1.5">
+                <span className={`mt-1 h-2.5 w-2.5 shrink-0 rounded-full ${tile.dot}`} />
+                <div className="flex-1 min-w-0">
+                  <p className="text-xs font-semibold text-gray-700 flex items-center gap-1.5 flex-wrap">
+                    {tile.label} {kind === "cleaning" ? "" : `${tile.time} · `}
+                    {formatDate(issue.actionableDate)}
+                    {room && <RowChip>{room}</RowChip>}
+                  </p>
+                  {editing ? (
+                    <div className="flex items-center gap-1.5 mt-1">
+                      <input
+                        autoFocus
+                        value={editText}
+                        onChange={(e) => setEditText(e.target.value)}
+                        onKeyDown={(e) => e.key === "Enter" && saveNote(issue)}
+                        placeholder={tile.placeholder}
+                        className="flex-1 min-w-0 border border-gray-200 rounded px-2 py-1 text-sm placeholder-gray-300 focus:outline-none focus:ring-2 focus:ring-indigo-400"
+                      />
+                      <button type="button" onClick={() => saveNote(issue)} className="text-xs font-medium text-indigo-600 hover:underline">
+                        Save
+                      </button>
+                      <button type="button" onClick={() => setEditingId(null)} className="text-xs text-gray-400 hover:text-gray-600">
+                        Cancel
+                      </button>
+                    </div>
+                  ) : (
+                    <p className="text-[11px] text-gray-500 mt-0.5">
+                      {issue.text ? (
+                        <span className="text-sm text-gray-800">„{issue.text}“</span>
+                      ) : tile.cleanerSees ? (
+                        <>Cleaner sees „{tile.cleanerSees}“</>
+                      ) : (
+                        <>No note</>
+                      )}{" "}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingId(issue.id);
+                          setEditText(issue.text ?? "");
+                        }}
+                        className="text-indigo-600 hover:underline"
+                      >
+                        {issue.text ? "edit note" : "+ note"}
+                      </button>
+                    </p>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => remove(issue)}
+                  className="text-[11px] text-gray-400 hover:text-red-500"
+                  title="Remove this request"
+                >
+                  Remove
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/**
+ * Admin tasks: the operator's own to-do list for this reservation — problems,
+ * repairs, facility work, invoices. Never reaches a cleaner. The form sits
+ * behind a click so the list stays readable.
+ */
+function AdminTaskBlock({
+  reservation,
+  onAdd,
+  onToggleResolved,
+  onDelete,
+}: {
+  reservation: Reservation;
+  onAdd: (issue: Issue) => void;
+  onToggleResolved: (id: string) => void;
+  onDelete: (id: string) => void;
+}) {
+  const [category, setCategory] = useState<IssueCategory>(ADMIN_CATEGORIES[0]);
+  const [text, setText] = useState("");
+  const [date, setDate] = useState(() => defaultIssueDate(ADMIN_CATEGORIES[0], reservation));
   const [apartment, setApartment] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
   const [adding, setAdding] = useState(false);
 
   const issues = (reservation.issues ?? [])
-    .filter((i) => CATEGORY_KIND[i.category ?? "problem"] === kind)
+    .filter((i) => CATEGORY_KIND[i.category ?? "problem"] === "admin")
     .sort((a, b) => a.actionableDate.localeCompare(b.actionableDate));
 
-  // Timing decides WHICH cleaning a cleaner-facing room task lands on, so it's
-  // only asked where it can change the answer.
-  const showTiming = category === "special";
+  // A facility task is about one room, so a multi-apartment reservation asks which.
+  const showApartment = reservationApartments(reservation).length > 1 && category === "facility";
   const textRequired = TEXT_REQUIRED.has(category);
-  const apartments = reservationApartments(reservation);
-  const multiApartment = apartments.length > 1;
-  // Room-level tasks on a multi-apartment reservation can be for one apartment
-  // or all of them.
-  const showApartment = multiApartment && isRoomLevel(category);
-  // A mid-stay cleaning becomes a real cleaning in the cleaning app, so its
-  // date must be a night of the stay (utils/cleaningRequestsPublish).
-  const badMidStayDate = category === "cleaning" && !isMidStayDate(reservation, date);
-  const canSubmit =
-    !(textRequired && !text.trim()) && !(showApartment && apartment == null) && !badMidStayDate;
+  const canSubmit = !(textRequired && !text.trim()) && !(showApartment && apartment == null);
 
-  /** Timing decides the date the task is anchored to, because that's the date
-   *  the operator would otherwise have to work out by hand: "before arrival"
-   *  means ready by check-in, "during / after" means the checkout clean — which
-   *  is the last cleaning of the stay, and the right guess unless a mid-stay
-   *  clean exists, in which case the operator moves the date. */
-  function pickTiming(next: "prep" | "after") {
-    setTiming(next);
-    setDate(timingDate(next));
+  function reset() {
+    setText("");
+    setCategory(ADMIN_CATEGORIES[0]);
+    setDate(defaultIssueDate(ADMIN_CATEGORIES[0], reservation));
+    setApartment(null);
+    setAdding(false);
   }
 
   function submit() {
@@ -2289,15 +2876,9 @@ function TaskBlock({
       actionableDate: date,
       resolved: false,
       createdAt: new Date().toISOString(),
-      ...(showTiming ? { timing } : {}),
       ...(showApartment && apartment && apartment !== "all" ? { apartment } : {}),
     });
-    setText("");
-    setCategory(categories[0]);
-    setDate(initialDate(categories[0]));
-    setTiming(defaultTiming);
-    setApartment(null);
-    setAdding(false);
+    reset();
     setSaved(true);
     setTimeout(() => setSaved(false), 2500);
   }
@@ -2307,120 +2888,45 @@ function TaskBlock({
       {issues.length > 0 && (
         <div className="space-y-2 mb-2">
           {issues.map((issue) => {
-            const cat = issue.category ?? "problem";
-            const cfg = CATEGORY_CONFIG[cat];
+            const room = issue.category === "facility" ? apartmentLabel(reservation, issue) : null;
             return (
-              <div
+              <TaskRow
                 key={issue.id}
-                className={`rounded-md border px-3 py-2.5 ${
-                  issue.resolved ? "border-gray-100 bg-gray-50" : `${cfg.cardBorder} ${cfg.cardBg}`
-                }`}
-              >
-                <div className="flex items-start gap-2">
-                  <span className={`mt-0.5 shrink-0 inline-flex items-center justify-center w-5 h-5 rounded-full text-white ${cfg.badgeBg}`}>
-                    {cfg.icon}
-                  </span>
-                  <div className="flex-1 min-w-0">
-                    <p className={`text-xs font-semibold mb-0.5 flex items-center gap-1.5 flex-wrap ${issue.resolved ? "text-gray-400" : "text-gray-500"}`}>
-                      {cfg.label}
-                      {(kind === "ops" || cat === "facility") && !issue.resolved && (
-                        <span
-                          className={`inline-flex items-center rounded px-1 py-px text-[9px] font-medium uppercase tracking-wide ${
-                            CLEANER_FACING.has(cat)
-                              ? "bg-purple-100 text-purple-700"
-                              : "bg-gray-100 text-gray-500"
-                          }`}
-                          title={
-                            CLEANER_FACING.has(cat)
-                              ? "Shown to the assigned cleaner in the cleaning app"
-                              : "Stays in this app — the cleaner never sees it"
-                          }
-                        >
-                          {CLEANER_FACING.has(cat) ? "→ cleaner" : "operator only"}
-                        </span>
-                      )}
-                      {issue.timing && !issue.resolved && (
-                        <span className="inline-flex items-center rounded bg-white/70 border border-current/20 px-1 py-px text-[9px] font-medium uppercase tracking-wide text-gray-500">
-                          {issue.timing === "prep" ? "before arrival" : "during / after stay"}
-                        </span>
-                      )}
-                      {(issue.apartment || (multiApartment && isRoomLevel(cat))) && (
-                        <span
-                          className="inline-flex items-center rounded bg-white/70 border border-current/20 px-1 py-px text-[9px] font-semibold tracking-wide text-gray-600"
-                          title="Which apartment of this reservation the task is for"
-                        >
-                          {issue.apartment
-                            ? apartmentRoom(reservation, issue.apartment) ?? issue.apartment
-                            : "ALL APARTMENTS"}
-                        </span>
-                      )}
-                    </p>
-                    {issue.text && (
-                      <p className={`text-sm ${issue.resolved ? "line-through text-gray-400" : "text-gray-800"}`}>
-                        {issue.text}
-                      </p>
-                    )}
-                    {kind === "ops" && isErrand(issue) ? (
-                      <ErrandStatus issue={issue} reservation={reservation} errands={errands} />
-                    ) : (
-                      <p className="text-[11px] text-gray-400 mt-0.5">
-                        Actionable: {formatDate(issue.actionableDate)}
-                      </p>
-                    )}
-                  </div>
-                  <div className="flex items-center gap-1 shrink-0">
-                    <button
-                      onClick={() => onToggleResolved(issue.id)}
-                      className={`text-[11px] px-2 py-1 rounded border font-medium transition-colors ${
-                        issue.resolved
-                          ? "border-gray-200 text-gray-500 hover:border-green-300 hover:text-green-600"
-                          : "border-green-200 text-green-700 bg-green-50 hover:bg-green-100"
-                      }`}
-                    >
-                      {issue.resolved ? "Reopen" : "Resolve"}
-                    </button>
-                    <button
-                      onClick={() => onDelete(issue.id)}
-                      className="p-1 text-gray-300 hover:text-red-400 transition-colors"
-                      title="Delete"
-                    >
-                      <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-                      </svg>
-                    </button>
-                  </div>
-                </div>
-              </div>
+                issue={issue}
+                onToggleResolved={onToggleResolved}
+                onDelete={onDelete}
+                chips={
+                  issue.category === "facility" ? (
+                    <>
+                      <RowChip muted title="Stays in this app — the cleaner never sees it">
+                        operator only
+                      </RowChip>
+                      {room && <RowChip title="Which apartment of this reservation it is for">{room}</RowChip>}
+                    </>
+                  ) : null
+                }
+                status={<p className="text-[11px] text-gray-400 mt-0.5">Actionable: {formatDate(issue.actionableDate)}</p>}
+              />
             );
           })}
         </div>
       )}
 
-      {/* The form is behind a click: with two blocks on screen, two always-open
-          forms would bury the lists they belong to. */}
       {!adding ? (
         <button
           type="button"
           onClick={() => setAdding(true)}
-          className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold text-white shadow-sm transition-colors ${
-            kind === "ops"
-              ? "bg-purple-600 hover:bg-purple-700"
-              : "bg-slate-600 hover:bg-slate-700"
-          }`}
+          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold text-white shadow-sm transition-colors bg-slate-600 hover:bg-slate-700"
         >
           <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M12 4v16m8-8H4" />
           </svg>
-          {saved
-            ? "Added ✓ — add another"
-            : kind === "ops"
-            ? "Add room task / request"
-            : "Add admin task"}
+          {saved ? "Added ✓ — add another" : "Add admin task"}
         </button>
       ) : (
         <div className="space-y-2 rounded-md border border-gray-200 bg-gray-50/60 p-2.5">
           <div className="flex gap-1.5 flex-wrap">
-            {categories.map((cat) => {
+            {ADMIN_CATEGORIES.map((cat) => {
               const cfg = CATEGORY_CONFIG[cat];
               const active = category === cat;
               return (
@@ -2429,12 +2935,10 @@ function TaskBlock({
                   type="button"
                   onClick={() => {
                     setCategory(cat);
-                    setDate(cat === "special" ? timingDate(timing) : defaultIssueDate(cat, reservation));
+                    setDate(defaultIssueDate(cat, reservation));
                   }}
                   className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium border transition-colors ${
-                    active
-                      ? `${cfg.badgeBg} text-white border-transparent`
-                      : "bg-white text-gray-500 border-gray-200 hover:border-gray-300"
+                    active ? `${cfg.badgeBg} text-white border-transparent` : "bg-white text-gray-500 border-gray-200 hover:border-gray-300"
                   }`}
                 >
                   <span className={`inline-flex items-center justify-center w-3.5 h-3.5 rounded-full ${active ? "bg-white/20" : cfg.badgeBg} text-white`}>
@@ -2446,137 +2950,48 @@ function TaskBlock({
             })}
           </div>
 
-          {TASK_HELP[category] && (
-            <p className="text-[10px] text-gray-400">{TASK_HELP[category]}</p>
+          {category === "facility" && (
+            <p className="text-[10px] text-gray-400">
+              Stays in this app — the cleaner never sees it. For something a cleaner should do, use Errand for the
+              cleaner under Operations.
+            </p>
           )}
 
           <textarea
             value={text}
             onChange={(e) => setText(e.target.value)}
             rows={2}
-            placeholder={
-              category === "lateCheckout"
-                ? "e.g. Host odjíždí ve 14:00"
-                : category === "earlyCheckin"
-                ? "e.g. Host přijíždí v 11:00"
-                : kind === "ops"
-                ? "e.g. Doplnit minibar · Připravit láhev vína · Navíc ručníky"
-                : "Describe the issue or task…"
-            }
+            placeholder="Describe the issue or task…"
             className="w-full border border-gray-200 rounded-md px-3 py-2 text-sm text-gray-800 placeholder-gray-300 focus:outline-none focus:ring-2 focus:ring-indigo-500 resize-none"
           />
 
           {showApartment && (
             <div>
               <label className="text-[11px] text-gray-400 block mb-1">Which apartment?</label>
-              <div className="flex gap-1.5 flex-wrap">
-                {[
-                  { value: "all", label: "All apartments", hint: "Every apartment of this reservation" },
-                  ...apartments.map((a) => ({ value: a.reservationNumber, label: a.room, hint: a.reservationNumber })),
-                ].map(({ value, label, hint }) => (
-                  <button
-                    key={value}
-                    type="button"
-                    title={hint}
-                    onClick={() => setApartment(value)}
-                    className={`px-2.5 py-1 rounded-full text-xs font-medium border transition-colors ${
-                      apartment === value
-                        ? "bg-purple-600 text-white border-transparent"
-                        : "bg-white text-gray-500 border-gray-200 hover:border-gray-300"
-                    }`}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {showTiming && (
-            <div>
-              <label className="text-[11px] text-gray-400 block mb-1">When does it need doing?</label>
-              <div className="flex gap-1.5">
-                {([
-                  ["prep", "Before arrival", "An errand on the arrival day"],
-                  ["after", "During / after the stay", "Goes on the next cleaning up to check-out"],
-                ] as const).map(([value, label, hint]) => {
-                  const off = value === "prep" && arrived;
-                  return (
-                    <button
-                      key={value}
-                      type="button"
-                      title={off ? "The guest has already arrived" : hint}
-                      disabled={off}
-                      onClick={() => pickTiming(value)}
-                      className={`px-2.5 py-1 rounded-full text-xs font-medium border transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
-                        timing === value
-                          ? "bg-purple-600 text-white border-transparent"
-                          : "bg-white text-gray-500 border-gray-200 hover:border-gray-300"
-                      }`}
-                    >
-                      {label}
-                    </button>
-                  );
-                })}
-              </div>
-              {/* Says exactly where the task goes — this replaces a date field
-                  that placement never read. */}
-              <p className="mt-1.5 text-[11px] leading-snug text-purple-800 bg-purple-50 border border-purple-100 rounded px-2 py-1.5">
-                {timing === "prep" ? (
-                  <>
-                    Errand on the arrival day, <b>{formatDate(reservation.checkInDate)}</b>. On{" "}
-                    {formatDate(errandRevealDate(reservation.checkInDate))} it goes to whoever cleans{" "}
-                    {multiApartment ? "the apartment" : reservation.room} that day, otherwise to a cleaner who is on
-                    site for another cleaning. If nobody is, you get an alert on this page.
-                  </>
-                ) : (
-                  <>
-                    Goes on the next cleaning during the stay: a mid-stay clean if there is one, otherwise the
-                    check-out clean on <b>{formatDate(reservation.checkOutDate)}</b>.
-                  </>
-                )}
-              </p>
+              <ApartmentPicker reservation={reservation} value={apartment} onChange={setApartment} />
             </div>
           )}
 
           <div className="flex gap-2">
             <div className="flex-1">
-              {!showTiming && (
-                <>
-                  <label className="text-[11px] text-gray-400 block mb-1">Actionable date</label>
-                  <input
-                    type="date"
-                    value={date}
-                    onChange={(e) => setDate(e.target.value)}
-                    className="w-full border border-gray-200 rounded-md px-2.5 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                  />
-                </>
-              )}
-              {badMidStayDate && (
-                <p className="text-[10px] text-rose-500 mt-1">
-                  Pick a night of the stay after check-in — arrival and departure days already have a cleaning.
-                </p>
-              )}
+              <label className="text-[11px] text-gray-400 block mb-1">Actionable date</label>
+              <input
+                type="date"
+                value={date}
+                onChange={(e) => setDate(e.target.value)}
+                className="w-full border border-gray-200 rounded-md px-2.5 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              />
             </div>
             <div className="flex items-end gap-1.5">
               <button
                 onClick={submit}
                 disabled={!canSubmit}
-                title={
-                  showApartment && apartment == null
-                    ? "Pick which apartment this is for"
-                    : badMidStayDate
-                    ? "The date must fall within the stay"
-                    : undefined
-                }
+                title={showApartment && apartment == null ? "Pick which apartment this is for" : undefined}
                 className={`px-4 py-1.5 text-white text-sm font-medium rounded-md disabled:opacity-40 disabled:cursor-not-allowed transition-colors ${CATEGORY_CONFIG[category].buttonBg}`}
               >
                 Add
               </button>
-              <button
-                onClick={() => { setAdding(false); setText(""); setApartment(null); }}
-                className="px-2 py-1.5 text-gray-400 hover:text-gray-600 text-sm"
-              >
+              <button onClick={reset} className="px-2 py-1.5 text-gray-400 hover:text-gray-600 text-sm">
                 ✕
               </button>
             </div>
@@ -4345,9 +4760,8 @@ export default function ReservationDrawer({
     setTimeout(() => setNoteSaved(false), 2500);
   }
 
-  /** Append one task. The form (category, text, date, timing) lives in
-   *  `TaskBlock`, which owns its own draft state per kind — the drawer only
-   *  persists what comes back. */
+  /** Append one task. The forms (ErrandBox, StayRequests, AdminTaskBlock)
+   *  own their own draft state — the drawer only persists what comes back. */
   function addIssue(issue: Issue) {
     onUpdate({ ...reservation!, issues: [...(reservation!.issues ?? []), issue] });
   }
@@ -4356,6 +4770,12 @@ export default function ReservationDrawer({
     const issues = (reservation!.issues ?? []).map((i) =>
       i.id === id ? { ...i, resolved: !i.resolved } : i
     );
+    onUpdate({ ...reservation!, issues });
+  }
+
+  /** Replace one task in place — a stay request's note is edited this way. */
+  function updateIssue(issue: Issue) {
+    const issues = (reservation!.issues ?? []).map((i) => (i.id === issue.id ? issue : i));
     onUpdate({ ...reservation!, issues });
   }
 
@@ -6426,13 +6846,19 @@ export default function ReservationDrawer({
                actions that belong with it. Guest record follows underneath. ── */}
           <DrawerSection title="Reservation Management" icon={SECTION_ICON.management}>
             <TaskKindHeader kind="ops" />
-            <TaskBlock
-              key={`ops-${reservation.reservationNumber}`}
-              kind="ops"
+            <ErrandBox
+              key={`errand-${reservation.reservationNumber}`}
               reservation={reservation}
               errands={errands}
               onAdd={addIssue}
               onToggleResolved={toggleIssueResolved}
+              onDelete={deleteIssue}
+            />
+            <StayRequests
+              key={`stay-${reservation.reservationNumber}`}
+              reservation={reservation}
+              onAdd={addIssue}
+              onUpdateIssue={updateIssue}
               onDelete={deleteIssue}
             />
 
@@ -6698,9 +7124,8 @@ export default function ReservationDrawer({
             )}
 
             <div className="mt-3">
-              <TaskBlock
+              <AdminTaskBlock
                 key={`admin-${reservation.reservationNumber}`}
-                kind="admin"
                 reservation={reservation}
                 onAdd={addIssue}
                 onToggleResolved={toggleIssueResolved}
