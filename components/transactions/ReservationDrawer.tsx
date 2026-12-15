@@ -2594,6 +2594,14 @@ function StayRequests({
     lateCheckout: perks.lateCheckout,
     cleaning: false,
   };
+  // Bought as a paid extra on the website (not given by the rate) → say so, not "in the rate".
+  const rateOnly = autoRatePerks(reservation.rateTypeOverride ?? reservation.rateType ?? null, reservation.reservationDate, reservation.channel);
+  const paidOnWeb: Record<StayRequestKind, boolean> = {
+    earlyCheckin: perks.earlyCheckIn && !!reservation.paidExtras?.earlyCheckIn && !rateOnly.earlyCheckIn,
+    lateCheckout: perks.lateCheckout && !!reservation.paidExtras?.lateCheckout && !rateOnly.lateCheckout,
+    cleaning: false,
+  };
+  const includedLabel = (kind: StayRequestKind) => (paidOnWeb[kind] ? "paid on web" : "in the rate");
 
   // The one extra step some requests need: a night (mid-stay), an apartment
   // (multi-apartment) or a note (a perk the rate already includes).
@@ -2630,7 +2638,7 @@ function StayRequests({
       : multiApartment && apartment == null
       ? "Pick the apartment"
       : noteOnly && !note.trim()
-      ? "The rate already includes it — write the note to add"
+      ? `${panel && paidOnWeb[panel] ? "The guest already paid for it on the web" : "The rate already includes it"} — write the note to add`
       : null;
 
   function submitPanel() {
@@ -2683,7 +2691,7 @@ function StayRequests({
               : kind === "cleaning" && active.length > 0
               ? active.map((i) => formatDate(i.actionableDate)).join(", ")
               : active.length === 0 && fromRate[kind]
-              ? `${tile.time} · in the rate`
+              ? `${tile.time} · ${includedLabel(kind)}`
               : tile.time;
           return (
             <button
@@ -2710,7 +2718,7 @@ function StayRequests({
         <div className="mt-2 rounded-md border border-gray-200 bg-white p-2.5 space-y-2">
           <p className="text-xs font-semibold text-gray-700">
             {noteOnly
-              ? `${STAY_TILES[panel].label} ${STAY_TILES[panel].time} is already in the rate — add a note for the cleaner`
+              ? `${STAY_TILES[panel].label} ${STAY_TILES[panel].time} is already ${paidOnWeb[panel] ? "paid on web" : "in the rate"} — add a note for the cleaner`
               : panel === "cleaning"
               ? "Mid-stay cleaning"
               : `${STAY_TILES[panel].label} ${STAY_TILES[panel].time}`}
