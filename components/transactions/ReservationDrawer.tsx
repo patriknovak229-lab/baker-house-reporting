@@ -15,7 +15,14 @@ import Badge from "@/components/shared/Badge";
 import { StayLinkSection, type StayLinkAction } from "@/components/transactions/StayLinks";
 import { WebPaymentRefund } from "@/components/transactions/WebPaymentRefund";
 import { GuestCancellation } from "@/components/transactions/GuestCancellation";
-import { isDirectChannel } from "@/utils/guestCancellation";
+import {
+  ConfirmPrompt,
+  HostCancellation,
+  STAY_ACTION_ICON,
+  StayActionButton,
+  stayLine,
+} from "@/components/transactions/StayActions";
+import { anyStayActionAllowed, stayActionBlockers } from "@/utils/stayActions";
 import { PayLaterPanel } from "@/components/transactions/PayLaterPanel";
 import { formatDate, formatCurrency, formatCurrencyExact } from "@/utils/formatters";
 import { pragueToday } from "@/utils/periodUtils";
@@ -71,7 +78,7 @@ import { formatPhoneDisplay } from "@/utils/stringUtils";
 import { useSession } from "next-auth/react";
 import { can, canMutate } from "@/utils/roles";
 import { isGuestNoteDismissed } from "@/utils/guestNote";
-import { nonArrivalApartments, nonArrivalBlockReason } from "@/utils/nonArrival";
+import { nonArrivalApartments } from "@/utils/nonArrival";
 import type { Role } from "@/utils/roles";
 import {
   autoRatePerks,
@@ -1080,40 +1087,6 @@ function ReservationIdCopy({ value }: { value: string }) {
   );
 }
 
-/**
- * Header for a task kind. Loud on purpose: the whole point of splitting the list
- * is that WHERE a task goes is obvious at a glance, so the destination is
- * spelled out in the header rather than implied by a grey caption.
- */
-function TaskKindHeader({ kind }: { kind: "admin" | "ops" }) {
-  const ops = kind === "ops";
-  return (
-    <div
-      className={`rounded-lg border-l-4 px-3 py-2 mb-2.5 ${
-        ops ? "border-purple-500 bg-purple-50" : "border-slate-400 bg-slate-50"
-      }`}
-    >
-      <div className="flex items-center gap-2 flex-wrap">
-        <h4 className={`text-sm font-bold ${ops ? "text-purple-900" : "text-slate-800"}`}>
-          {ops ? "Operations" : "Admin"}
-        </h4>
-        <span
-          className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide ${
-            ops ? "bg-purple-600 text-white" : "bg-slate-600 text-white"
-          }`}
-        >
-          {ops ? "→ goes to the cleaners" : "stays with the operator"}
-        </span>
-      </div>
-      <p className={`text-[11px] mt-1 ${ops ? "text-purple-800" : "text-slate-600"}`}>
-        {ops
-          ? "Everything here reaches the cleaners: an errand, or one of the standard stay requests."
-          : "Never reaches a cleaner. Shows up as a pending task in the Transactions overview."}
-      </p>
-    </div>
-  );
-}
-
 /** Section header icons — 14px line icons, one per drawer section. */
 const SECTION_ICON = {
   reservation: (
@@ -1364,6 +1337,11 @@ function PaymentStatusControl({
  * channel wording is shown verbatim underneath so the operator can verify —
  * and spot a rate plan configured differently from what they intended.
  */
+/**
+ * The cancellation terms in one line: days left to cancel free, and the policy
+ * that applies ("7d before arrival"). The full wording — the summary sentence,
+ * the exact date and the channel's own text — is on hover, not on the page.
+ */
 function CancellationPolicyPanel({ reservation }: { reservation: Reservation }) {
   const policy = reservation.cancellationPolicy;
   const today = pragueToday();
@@ -1374,62 +1352,50 @@ function CancellationPolicyPanel({ reservation }: { reservation: Reservation }) 
 
   if (!policy) {
     return (
-      <div>
-        <p className="text-[11px] text-gray-400 mb-1">Cancellation policy</p>
-        <p className="text-xs text-gray-500">
-          Not available — {reservation.channel}{" "}didn&apos;t send one for this booking
-          {reservation.isCancelled ? " (cancelled bookings lose it)" : ""}. Check the channel
-          extranet.
-        </p>
-      </div>
+      <p
+        className="text-xs text-gray-500"
+        title={`${reservation.channel} didn't send a policy for this booking${reservation.isCancelled ? " (cancelled bookings lose it)" : ""} — check the channel extranet.`}
+      >
+        <span className={cancellationChipClasses("unknown")}>—</span>{" "}
+        No policy from {reservation.channel}
+      </p>
     );
   }
 
+  const applied =
+    policy.kind === "non-refundable"
+      ? "non-refundable"
+      : policy.freeDays != null
+        ? `${policy.freeDays}d before arrival`
+        : policy.freeUntilDate
+          ? `free until ${formatDate(policy.freeUntilDate)}`
+          : "no free-cancellation window known";
+  const hover = [
+    cancellationSummary(policy, daysLeft, tone),
+    policy.freeUntilDate ? `Free until ${formatDate(policy.freeUntilDate)}.` : null,
+    policy.sourceText ?? null,
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+  // Airbnb's 24 h post-booking window beats any policy, non-refundable included —
+  // so while it is open the chip alone would say the wrong thing.
+  const grace = bookingGraceStatus(policy, reservation.bookingTimestamp);
+
   return (
-    <div>
-      <p className="text-[11px] text-gray-400 mb-1">Cancellation policy</p>
-      <div className="flex items-center gap-2 flex-wrap mb-1.5">
-        <span className={cancellationChipClasses(tone)}>
-          {cancellationShortLabel(tone, daysLeft)}
-        </span>
-        {policy.freeUntilDate && (
-          <span className="text-xs text-gray-700">
-            Free until <span className="font-medium">{formatDate(policy.freeUntilDate)}</span>
-            <span className="text-gray-400"> ({policy.freeDays}d before arrival)</span>
-          </span>
-        )}
-        <span
-          className="text-[10px] text-gray-400"
-          title={
-            policy.source === "House policy"
-              ? "Our own published policy — configured in utils/cancellationPolicy.ts, not sent by a channel"
-              : `Read from the ${policy.source} booking data`
-          }
-        >
+    <div title={hover}>
+      <div className="flex items-center gap-2 flex-wrap">
+        <span className={cancellationChipClasses(tone)}>{cancellationShortLabel(tone, daysLeft)}</span>
+        <span className="text-xs text-gray-700">{applied}</span>
+        <span className="text-[10px] text-gray-400">
           {policy.source === "House policy" ? "house policy" : `from ${policy.source}`}
         </span>
       </div>
-      <p className="text-xs text-gray-600">{cancellationSummary(policy, daysLeft, tone)}</p>
-      {/* Airbnb's 24 h post-booking window applies to every stay under 28
-          nights, non-refundable included — so a just-made booking is not yet
-          locked in whatever the chip says. Only shown while it's still open. */}
-      {(() => {
-        const grace = bookingGraceStatus(policy, reservation.bookingTimestamp);
-        if (!grace?.active) return null;
-        return (
-          <p className="mt-1.5 text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded px-2 py-1.5">
-            Still inside {policy.source}&apos;s {policy.graceHoursAfterBooking} h post-booking
-            cancellation period — the guest can cancel free of charge until{" "}
-            <span className="font-medium">
-              {grace.endsAt.toLocaleString("cs-CZ", { timeZone: "Europe/Prague", dateStyle: "short", timeStyle: "short" })}
-            </span>
-            , regardless of the policy above.
-          </p>
-        );
-      })()}
-      {policy.sourceText && (
-        <p className="mt-1.5 text-[11px] text-gray-500 bg-gray-50 border border-gray-200 rounded px-2 py-1.5 leading-relaxed">
-          {policy.sourceText}
+      {grace?.active && (
+        <p className="mt-1.5 text-[11px] text-amber-800">
+          {policy.source} 24 h window: free to cancel until{" "}
+          <span className="font-medium">
+            {grace.endsAt.toLocaleString("cs-CZ", { timeZone: "Europe/Prague", dateStyle: "short", timeStyle: "short" })}
+          </span>
         </p>
       )}
     </div>
@@ -1599,8 +1565,8 @@ function PerksControl({
     <div>
       <p className="text-[11px] text-gray-400 mb-1">Perks (rate-based · paid on web · manual overrides)</p>
       <p className="text-[10px] text-gray-400 mb-1.5">
-        Set by the rate, or bought as a paid extra on the website. To add an early check-in or late checkout for this guest, use Stay requests
-        under Reservation Management → Operations; for anything else a cleaner should do, an errand.
+        Set by the rate, or bought as a paid extra on the website. To add or remove an early check-in or late checkout for this guest, use Stay
+        requests under Reservation Management; for anything else a cleaner should do, an errand.
       </p>
       {rooms && rooms.length > 1 && hasAnyPerk(eff) && (
         <p className="text-[10px] text-purple-600 mb-1.5">
@@ -2312,22 +2278,9 @@ function TaskRow({
   );
 }
 
-/** A numbered step label in the errand form, so what to do next is obvious. */
-function Step({ n, children }: { n: number; children: React.ReactNode }) {
-  return (
-    <p className="flex items-center gap-1.5 text-xs font-semibold text-gray-700 mb-1">
-      <span className="inline-flex items-center justify-center w-4 h-4 rounded-full bg-purple-600 text-[10px] font-bold text-white">
-        {n}
-      </span>
-      {children}
-    </p>
-  );
-}
-
 /**
  * The errand for a cleaner: free text for anything a cleaner should do for
- * this guest. Always open, in numbered steps with one obvious button — the old
- * form hid it behind "Add room task / request" and then a category pill.
+ * this guest. Just what and when — where it goes is on hover, not on the page.
  *
  * Before arrival (the default) it is an errand on the arrival day, handed the
  * day before to whoever cleans the room or is on site (cleaning app,
@@ -2388,20 +2341,31 @@ function ErrandBox({
     setTimeout(() => setSaved(false), 2500);
   }
 
-  const whenStep = multiApartment ? 3 : 2;
+  // Where each timing lands — shown on hover only.
+  const whenHint: Record<"prep" | "after", string> = {
+    prep: arrived
+      ? "The guest has already arrived"
+      : `Done on the arrival day, ${formatDate(reservation.checkInDate)}. On ${formatDate(
+          errandRevealDate(reservation.checkInDate),
+        )} it goes to whoever cleans ${multiApartment ? "the apartment" : reservation.room} that day, otherwise to a cleaner who is on site for another cleaning. If nobody is, you get an alert on the Transactions page.`,
+    after: `Goes on the next cleaning during the stay: a mid-stay clean if there is one, otherwise the check-out clean on ${formatDate(
+      reservation.checkOutDate,
+    )}.`,
+  };
 
   return (
-    <div className="rounded-lg border-2 border-purple-200 bg-white p-3">
-      <div className="flex items-start gap-2">
-        <span className="mt-0.5 shrink-0 inline-flex items-center justify-center w-6 h-6 rounded-full bg-purple-600 text-white text-sm font-bold">
+    <div className="mt-3 rounded-lg border-2 border-purple-200 bg-white p-3">
+      <div
+        className="flex items-center gap-2"
+        title="Anything a cleaner should do for this guest — a bottle of wine, extra towels, restock the minibar. Write it in Czech: the cleaner reads it exactly as written."
+      >
+        <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-purple-600 text-xs font-bold text-white">
           !
         </span>
-        <div>
-          <h5 className="text-sm font-bold text-purple-900">Errand for the cleaner</h5>
-          <p className="text-[11px] text-purple-700">
-            Anything a cleaner should do for this guest — a bottle of wine, extra towels, restock the minibar.
-          </p>
-        </div>
+        <h5 className="text-sm font-bold text-purple-900">Errand</h5>
+        <span className="rounded-full bg-purple-100 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-purple-700">
+          Cleaners
+        </span>
       </div>
 
       {rows.length > 0 && (
@@ -2439,79 +2403,55 @@ function ErrandBox({
         </div>
       )}
 
-      <div className="mt-3 space-y-3">
-        <div>
-          <Step n={1}>What should the cleaner do?</Step>
-          <textarea
-            value={text}
-            onChange={(e) => setText(e.target.value)}
-            rows={2}
-            placeholder="e.g. Připravit láhev vína · Navíc ručníky · Doplnit minibar"
-            className="w-full border border-gray-200 rounded-md px-3 py-2 text-sm text-gray-800 placeholder-gray-300 focus:outline-none focus:ring-2 focus:ring-purple-400 resize-none"
-          />
-          <p className="text-[10px] text-gray-400">Write it in Czech — the cleaner reads it exactly as written.</p>
-        </div>
+      <textarea
+        value={text}
+        onChange={(e) => setText(e.target.value)}
+        rows={2}
+        placeholder="What should the cleaner do? In Czech — e.g. Připravit láhev vína · Navíc ručníky"
+        title="Write it in Czech — the cleaner reads it exactly as written"
+        className="mt-2.5 w-full border border-gray-200 rounded-md px-3 py-2 text-sm text-gray-800 placeholder-gray-300 focus:outline-none focus:ring-2 focus:ring-purple-400 resize-none"
+      />
 
-        {multiApartment && (
-          <div>
-            <Step n={2}>Which apartment?</Step>
-            <ApartmentPicker reservation={reservation} value={apartment} onChange={setApartment} />
-          </div>
-        )}
-
-        <div>
-          <Step n={whenStep}>When?</Step>
-          <div className="inline-flex rounded-lg border border-gray-200 bg-gray-50 p-0.5">
-            {([
-              ["prep", "Before arrival"],
-              ["after", "During the stay"],
-            ] as const).map(([value, label]) => {
-              const off = value === "prep" && arrived;
-              return (
-                <button
-                  key={value}
-                  type="button"
-                  disabled={off}
-                  title={off ? "The guest has already arrived" : undefined}
-                  onClick={() => setTiming(value)}
-                  className={`px-3 py-1 rounded-md text-xs font-medium transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
-                    timing === value ? "bg-white text-purple-800 shadow-sm" : "text-gray-500 hover:text-gray-700"
-                  }`}
-                >
-                  {label}
-                </button>
-              );
-            })}
-          </div>
-          {/* Says exactly where it goes — replaces a date field placement never read. */}
-          <p className="mt-1.5 text-[11px] leading-snug text-purple-800 bg-purple-50 border border-purple-100 rounded px-2 py-1.5">
-            {timing === "prep" ? (
-              <>
-                Done on the arrival day, <b>{formatDate(reservation.checkInDate)}</b>. On{" "}
-                {formatDate(errandRevealDate(reservation.checkInDate))} it goes to whoever cleans{" "}
-                {multiApartment ? "the apartment" : reservation.room} that day, otherwise to a cleaner who is on site
-                for another cleaning. If nobody is, you get an alert on the Transactions page.
-              </>
-            ) : (
-              <>
-                Goes on the next cleaning during the stay: a mid-stay clean if there is one, otherwise the check-out
-                clean on <b>{formatDate(reservation.checkOutDate)}</b>.
-              </>
-            )}
-          </p>
+      {multiApartment && (
+        <div className="mt-2">
+          <p className="mb-1 text-[11px] font-semibold text-gray-500">Which apartment?</p>
+          <ApartmentPicker reservation={reservation} value={apartment} onChange={setApartment} />
         </div>
+      )}
 
-        <div>
-          <button
-            type="button"
-            onClick={submit}
-            disabled={!!missing}
-            className="w-full rounded-lg bg-purple-600 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-purple-700 disabled:cursor-not-allowed disabled:bg-purple-300"
-          >
-            {saved ? "Errand added ✓" : "Add errand"}
-          </button>
-          {missing && !saved && <p className="mt-1 text-center text-[10px] text-gray-400">{missing}</p>}
+      <div className="mt-2 flex items-center gap-2 flex-wrap">
+        <span className="text-[11px] font-semibold text-gray-500">When</span>
+        <div className="inline-flex rounded-lg border border-gray-200 bg-gray-50 p-0.5">
+          {([
+            ["prep", "Before arrival"],
+            ["after", "During the stay"],
+          ] as const).map(([value, label]) => {
+            const off = value === "prep" && arrived;
+            return (
+              <button
+                key={value}
+                type="button"
+                disabled={off}
+                title={whenHint[value]}
+                onClick={() => setTiming(value)}
+                className={`px-3 py-1 rounded-md text-xs font-medium transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
+                  timing === value ? "bg-white text-purple-800 shadow-sm" : "text-gray-500 hover:text-gray-700"
+                }`}
+              >
+                {label}
+              </button>
+            );
+          })}
         </div>
+        <button
+          type="button"
+          onClick={submit}
+          disabled={!!missing}
+          title={missing ?? whenHint[timing]}
+          className="ml-auto rounded-lg bg-purple-600 px-4 py-1.5 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-purple-700 disabled:cursor-not-allowed disabled:bg-purple-300"
+        >
+          {saved ? "Added ✓" : "Add errand"}
+        </button>
       </div>
     </div>
   );
@@ -2577,18 +2517,24 @@ function StayRequests({
   onAdd,
   onUpdateIssue,
   onDelete,
+  onPerkOverride,
 }: {
   reservation: Reservation;
   onAdd: (issue: Issue) => void;
   onUpdateIssue: (issue: Issue) => void;
   onDelete: (id: string) => void;
+  /** Turn a rate / paid-web perk off (or back on) for this booking — same override as Payment → Perks. */
+  onPerkOverride: (v: PerkOverrides) => void;
 }) {
   const apartments = reservationApartments(reservation);
   const multiApartment = apartments.length > 1;
-  const perks = effectiveRatePerks(
-    autoRatePerks(reservation.rateTypeOverride ?? reservation.rateType ?? null, reservation.reservationDate, reservation.channel, reservation.paidExtras),
-    reservation.perkOverrides,
+  const autoPerks = autoRatePerks(
+    reservation.rateTypeOverride ?? reservation.rateType ?? null,
+    reservation.reservationDate,
+    reservation.channel,
+    reservation.paidExtras,
   );
+  const perks = effectiveRatePerks(autoPerks, reservation.perkOverrides);
   const fromRate: Record<StayRequestKind, boolean> = {
     earlyCheckin: perks.earlyCheckIn,
     lateCheckout: perks.lateCheckout,
@@ -2602,6 +2548,26 @@ function StayRequests({
     cleaning: false,
   };
   const includedLabel = (kind: StayRequestKind) => (paidOnWeb[kind] ? "paid on web" : "in the rate");
+  // The rate (or a web purchase) grants it, but it was turned off for this booking.
+  const perkRemoved: Record<StayRequestKind, boolean> = {
+    earlyCheckin: autoPerks.earlyCheckIn && reservation.perkOverrides?.earlyCheckIn === false,
+    lateCheckout: autoPerks.lateCheckout && reservation.perkOverrides?.lateCheckout === false,
+    cleaning: false,
+  };
+
+  /** Turn a granted perk off for this booking, or drop the override (back to what the rate gives). */
+  function setPerk(kind: "earlyCheckin" | "lateCheckout", on: boolean) {
+    const field = kind === "earlyCheckin" ? "earlyCheckIn" : "lateCheckout";
+    const copy: PerkOverrides = { ...(reservation.perkOverrides ?? {}) };
+    if (on === autoPerks[field]) delete copy[field];
+    else copy[field] = on;
+    onPerkOverride(copy);
+  }
+
+  // What the Remove prompt is open for: one logged request, or a perk from the rate / web.
+  const [removing, setRemoving] = useState<
+    { type: "issue"; issue: Issue } | { type: "perk"; kind: "earlyCheckin" | "lateCheckout" } | null
+  >(null);
 
   // The one extra step some requests need: a night (mid-stay), an apartment
   // (multi-apartment) or a note (a perk the rate already includes).
@@ -2618,6 +2584,10 @@ function StayRequests({
 
   function clickTile(kind: StayRequestKind) {
     if (!canAddStayRequest(reservation, kind, apartments.length)) return;
+    if (kind !== "cleaning" && perkRemoved[kind] && activeStayRequests(reservation, kind).length === 0) {
+      setPerk(kind, true); // put back what the rate / web purchase gives — adding is never destructive
+      return;
+    }
     const rateOnly = fromRate[kind] && activeStayRequests(reservation, kind).length === 0;
     if (kind === "cleaning" || multiApartment || rateOnly) {
       setPanel(kind);
@@ -2656,13 +2626,71 @@ function StayRequests({
     setEditingId(null);
   }
 
-  function remove(issue: Issue) {
-    if (
-      issue.category === "cleaning" &&
-      !window.confirm(`Remove the mid-stay cleaning on ${formatDate(issue.actionableDate)}? It disappears from the cleaning app.`)
-    )
-      return;
-    onDelete(issue.id);
+  function confirmRemove() {
+    if (!removing) return;
+    if (removing.type === "issue") onDelete(removing.issue.id);
+    else setPerk(removing.kind, false);
+    setRemoving(null);
+  }
+
+  /** The Remove prompt: what goes, what the cleaner stops seeing, what stays. */
+  function removePrompt() {
+    if (!removing) return null;
+    const kind: StayRequestKind = removing.type === "issue" ? (removing.issue.category as StayRequestKind) : removing.kind;
+    const tile = STAY_TILES[kind];
+    const tone = kind === "earlyCheckin" ? "teal" : kind === "lateCheckout" ? "orange" : "blue";
+    let happens: React.ReactNode[];
+    let warning: React.ReactNode | undefined;
+    if (removing.type === "issue") {
+      const issue = removing.issue;
+      const room = apartmentLabel(reservation, issue);
+      const where = room ? ` (${room})` : "";
+      if (kind === "cleaning") {
+        happens = [
+          `The mid-stay cleaning on ${formatDate(issue.actionableDate)}${where} is removed from this reservation.`,
+          "It disappears from the cleaning app — a cleaner already assigned to it loses it.",
+          "The guest isn't told.",
+        ];
+      } else if (fromRate[kind]) {
+        happens = [
+          `Your ${tile.label.toLowerCase()} request${issue.text ? " and its note" : ""}${where} is removed.`,
+          `${tile.label} ${tile.time} itself stays — it is ${includedLabel(kind)}. To take it away too, remove it from its own row.`,
+        ];
+      } else {
+        happens = [
+          `${tile.label} ${tile.time} on ${formatDate(issue.actionableDate)}${where} is removed from this reservation.`,
+          `The cleaner no longer sees „${issue.text || tile.cleanerSees}“.`,
+          "The guest isn't told — let them know if they were expecting it.",
+        ];
+      }
+    } else {
+      const own = activeStayRequests(reservation, kind).length > 0;
+      happens = [
+        `${tile.label} ${tile.time} is turned off for this booking${multiApartment ? " — every apartment" : ""}.`,
+        own
+          ? "Your own request for it is a separate row and stays — remove it too if the guest shouldn't get it at all."
+          : `The cleaner no longer sees „${tile.cleanerSees}“.`,
+        "One click on the tile puts it back.",
+      ];
+      warning = paidOnWeb[kind] ? (
+        <>
+          <b>The guest paid for this on the website.</b> Removing it doesn&apos;t refund them — do that in Payment if
+          it&apos;s owed.
+        </>
+      ) : undefined;
+    }
+    return (
+      <ConfirmPrompt
+        tone={tone}
+        title={`Remove ${tile.label.toLowerCase()}?`}
+        subtitle={stayLine(reservation)}
+        happens={happens}
+        warning={warning}
+        okLabel="OK — remove"
+        onOk={confirmRemove}
+        onCancel={() => setRemoving(null)}
+      />
+    );
   }
 
   const rows = STAY_REQUEST_KINDS.flatMap((kind) =>
@@ -2670,7 +2698,7 @@ function StayRequests({
   );
 
   return (
-    <div className="mt-3 rounded-lg border border-gray-200 bg-gray-50/70 p-3">
+    <div className="rounded-lg border border-gray-200 bg-gray-50/70 p-3">
       <div className="flex items-baseline justify-between gap-2 flex-wrap">
         <h5 className="text-sm font-bold text-gray-800">Stay requests</h5>
         <span className="text-[10px] font-semibold uppercase tracking-wide text-gray-400">standard · one click</span>
@@ -2692,6 +2720,8 @@ function StayRequests({
               ? active.map((i) => formatDate(i.actionableDate)).join(", ")
               : active.length === 0 && fromRate[kind]
               ? `${tile.time} · ${includedLabel(kind)}`
+              : active.length === 0 && perkRemoved[kind]
+              ? "removed · click to restore"
               : tile.time;
           return (
             <button
@@ -2699,7 +2729,11 @@ function StayRequests({
               type="button"
               disabled={!addable}
               onClick={() => clickTile(kind)}
-              title={tile.hint}
+              title={
+                active.length === 0 && perkRemoved[kind]
+                  ? `Removed for this booking — click to put the ${tile.label.toLowerCase()} back`
+                  : tile.hint
+              }
               className={`rounded-lg border-2 px-2.5 py-2 text-left transition-colors disabled:cursor-default ${
                 on ? tile.on : `border-gray-200 bg-white text-gray-700 ${addable ? tile.off : "opacity-50"}`
               } ${panel === kind ? "ring-2 ring-gray-400 ring-offset-1" : ""}`}
@@ -2771,8 +2805,36 @@ function StayRequests({
         </div>
       )}
 
-      {rows.length > 0 && (
+      {(rows.length > 0 || fromRate.earlyCheckin || fromRate.lateCheckout) && (
         <div className="mt-2 space-y-1.5">
+          {(["earlyCheckin", "lateCheckout"] as const)
+            .filter((kind) => fromRate[kind])
+            .map((kind) => {
+              const tile = STAY_TILES[kind];
+              const date = kind === "earlyCheckin" ? reservation.checkInDate : reservation.checkOutDate;
+              return (
+                <div key={`perk-${kind}`} className="flex items-start gap-2 rounded-md border border-gray-200 bg-white px-2.5 py-1.5">
+                  <span className={`mt-1 h-2.5 w-2.5 shrink-0 rounded-full ${tile.dot}`} />
+                  <div className="flex-1 min-w-0">
+                    <p className="text-xs font-semibold text-gray-700 flex items-center gap-1.5 flex-wrap">
+                      {tile.label} {tile.time} · {formatDate(date)}
+                      <RowChip muted title={paidOnWeb[kind] ? "Bought as a paid extra on the website" : "Comes with the booked rate"}>
+                        {includedLabel(kind)}
+                      </RowChip>
+                    </p>
+                    <p className="text-[11px] text-gray-500 mt-0.5">Cleaner sees „{tile.cleanerSees}“</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setRemoving({ type: "perk", kind })}
+                    className="text-[11px] text-gray-400 hover:text-red-500"
+                    title="Take it away from this reservation"
+                  >
+                    Remove
+                  </button>
+                </div>
+              );
+            })}
           {rows.map((issue) => {
             const kind = issue.category as StayRequestKind;
             const tile = STAY_TILES[kind];
@@ -2828,9 +2890,9 @@ function StayRequests({
                 </div>
                 <button
                   type="button"
-                  onClick={() => remove(issue)}
+                  onClick={() => setRemoving({ type: "issue", issue })}
                   className="text-[11px] text-gray-400 hover:text-red-500"
-                  title="Remove this request"
+                  title="Remove this request from the reservation"
                 >
                   Remove
                 </button>
@@ -2839,14 +2901,16 @@ function StayRequests({
           })}
         </div>
       )}
+      {removePrompt()}
     </div>
   );
 }
 
 /**
  * Admin tasks: the operator's own to-do list for this reservation — problems,
- * repairs, facility work, invoices. Never reaches a cleaner. The form sits
- * behind a click so the list stays readable.
+ * repairs, facility work, invoices. Never reaches a cleaner. Just the button;
+ * what it is for is on hover. The form sits behind the click so the list stays
+ * readable.
  */
 function AdminTaskBlock({
   reservation,
@@ -2932,15 +2996,19 @@ function AdminTaskBlock({
         <button
           type="button"
           onClick={() => setAdding(true)}
-          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold text-white shadow-sm transition-colors bg-slate-600 hover:bg-slate-700"
+          title="A to-do for you, the operator — a problem, repair, facility job or invoice. It never reaches a cleaner and shows up as a pending task in the Transactions overview."
+          className="flex w-full items-center justify-center gap-1.5 rounded-lg border-2 border-dashed border-gray-200 bg-white px-3 py-2 text-sm font-semibold text-gray-600 transition-colors hover:border-indigo-300 hover:bg-indigo-50/60 hover:text-indigo-700"
         >
           <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M12 4v16m8-8H4" />
           </svg>
-          {saved ? "Added ✓ — add another" : "Add admin task"}
+          {saved ? "Added ✓ — add another admin task" : "Admin task"}
+          <span className="rounded-full bg-gray-100 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-gray-500">
+            Operator
+          </span>
         </button>
       ) : (
-        <div className="space-y-2 rounded-md border border-gray-200 bg-gray-50/60 p-2.5">
+        <div className="space-y-2 rounded-lg border-2 border-indigo-100 bg-white p-2.5">
           <div className="flex gap-1.5 flex-wrap">
             {ADMIN_CATEGORIES.map((cat) => {
               const cfg = CATEGORY_CONFIG[cat];
@@ -2949,6 +3017,11 @@ function AdminTaskBlock({
                 <button
                   key={cat}
                   type="button"
+                  title={
+                    cat === "facility"
+                      ? "Stays in this app — the cleaner never sees it. For something a cleaner should do, add an errand."
+                      : undefined
+                  }
                   onClick={() => {
                     setCategory(cat);
                     setDate(defaultIssueDate(cat, reservation));
@@ -2965,13 +3038,6 @@ function AdminTaskBlock({
               );
             })}
           </div>
-
-          {category === "facility" && (
-            <p className="text-[10px] text-gray-400">
-              Stays in this app — the cleaner never sees it. For something a cleaner should do, use Errand for the
-              cleaner under Operations.
-            </p>
-          )}
 
           <textarea
             value={text}
@@ -3841,15 +3907,15 @@ function ShortenedRevenueNote({ reservation }: { reservation: Reservation }) {
   const priceLowered = Math.round(reservation.price) < Math.round(shortening.originalPriceCzk);
   return (
     <div className="text-[11px] mt-1 space-y-0.5">
-      <p className="text-sky-800">
+      <p className="text-amber-900">
         Revenue: {formatCurrency(split.stayedCzk)} on the {nightsLabel(split.stayedNights)} stayed (
         {formatCurrency(split.nightlyRateCzk)}/night, the original rate) · {formatCurrency(split.unusedCzk)} on
         the {nightsLabel(split.unusedNights)} not used, on {split.unusedNights === 1 ? "its original date" : "their original dates"}.
       </p>
       {refunded > 0 ? (
-        <p className="text-sky-700">↩︎ Refund of {formatCurrency(refunded)} recorded — taken off the unused nights.</p>
+        <p className="text-amber-800">↩︎ Refund of {formatCurrency(refunded)} recorded — taken off the unused nights.</p>
       ) : priceLowered ? (
-        <p className="text-sky-700">
+        <p className="text-amber-800">
           Price lowered in Beds24: {formatCurrency(shortening.originalPriceCzk)} →{" "}
           {formatCurrency(reservation.price)} — the difference comes off the unused nights.
         </p>
@@ -4166,8 +4232,20 @@ export default function ReservationDrawer({
     onUpdate({ ...reservation, guestNoteDismissed: null });
   }
 
-  // Shorten-stay form (see applyShortening below).
-  const [shortenOpen, setShortenOpen] = useState(false);
+  // The confirm prompt open for one of the stay actions (Cancellation section),
+  // tied to the reservation it was opened for so it never follows the operator
+  // to another one. Host / guest cancellation own their prompts.
+  const [stayPrompt, setStayPrompt] = useState<{ kind: "nonArrival" | "unmarkNonArrival" | "shorten"; for: string } | null>(null);
+  const promptOpen = (kind: "nonArrival" | "unmarkNonArrival" | "shorten") =>
+    stayPrompt?.kind === kind && stayPrompt.for === reservation?.reservationNumber;
+  const closeStayPrompt = () => setStayPrompt(null);
+  // What a cancellation just did, shown under the buttons (non-arrival and
+  // shorten leave a record panel of their own instead).
+  const [stayNote, setStayNote] = useState<{ for: string; tone: "red" | "amber"; text: string } | null>(null);
+  const [naError, setNaError] = useState<string | null>(null);
+
+  // Shorten-stay form (see applyShortening below); it lives in its prompt.
+  const shortenOpen = promptOpen("shorten");
   const [shortenArrival, setShortenArrival] = useState("");
   const [shortenDeparture, setShortenDeparture] = useState("");
   const [shortenReason, setShortenReason] = useState("");
@@ -4181,13 +4259,8 @@ export default function ReservationDrawer({
   async function markNonArrival() {
     if (!reservation || naBusy) return;
     const r = reservation;
-    if (
-      !window.confirm(
-        `Mark as non-arrival?\n\nThis cancels the booking in Beds24 and locks the channel so the room can be resold. ${r.firstName} ${r.lastName} stays booked and charged on ${r.channel} — nothing changes on the OTA side.`,
-      )
-    )
-      return;
     setNaBusy(true);
+    setNaError(null);
     try {
       const res = await fetch("/api/bookings/non-arrival", {
         method: "POST",
@@ -4221,8 +4294,9 @@ export default function ReservationDrawer({
         platformRefund: null,
         issues: withTask,
       });
+      closeStayPrompt();
     } catch (e) {
-      alert(e instanceof Error ? e.message : "Failed to cancel the booking in Beds24");
+      setNaError(e instanceof Error ? e.message : "Failed to cancel the booking in Beds24");
     } finally {
       setNaBusy(false);
     }
@@ -4236,9 +4310,6 @@ export default function ReservationDrawer({
   // a save from this now-stale merged row could otherwise overwrite the flag
   // the server just wrote under the master's number.
   const naApartments = reservation ? nonArrivalApartments(reservation) : null;
-  // The reservation the picker is open for, so it never carries over to another one.
-  const [naPickFor, setNaPickFor] = useState<string | null>(null);
-  const naPickOpen = naPickFor !== null && naPickFor === reservation?.reservationNumber;
   const [naPicked, setNaPicked] = useState<string[]>([]);
   const [naPickError, setNaPickError] = useState<string | null>(null);
 
@@ -4246,15 +4317,6 @@ export default function ReservationDrawer({
     if (!reservation || !naApartments || naBusy || naPicked.length === 0) return;
     const r = reservation;
     const picked = naApartments.filter((a) => naPicked.includes(a.reservationNumber));
-    const list = picked.map((a) => `${a.room} (${a.reservationNumber}, ${formatCurrency(a.priceCzk)})`).join("\n");
-    const keeps = naApartments.filter((a) => !naPicked.includes(a.reservationNumber));
-    if (
-      !window.confirm(
-        `Mark as non-arrival?\n\n${list}\n\nEach is cancelled in Beds24 and channel-locked so it can be resold, and counted in revenue at its own price until you set the net retained. ${r.firstName} ${r.lastName} stays booked and charged on ${r.channel} — nothing changes on the OTA side.` +
-          (keeps.length > 0 ? `\n\n${keeps.map((a) => a.room).join(" + ")} stay booked as they are.` : ""),
-      )
-    )
-      return;
     setNaBusy(true);
     setNaPickError(null);
     const done: string[] = [];
@@ -4280,7 +4342,7 @@ export default function ReservationDrawer({
       return;
     }
     setNaBusy(false);
-    setNaPickFor(null);
+    closeStayPrompt();
     setNaPicked([]);
     onClose();
     onPaymentCreated?.();
@@ -4292,12 +4354,7 @@ export default function ReservationDrawer({
   function unmarkNonArrival() {
     if (!reservation) return;
     const r = reservation;
-    if (
-      !window.confirm(
-        "Remove the non-arrival flag?\n\nThe booking stays cancelled in Beds24, so it drops out of revenue and can't be marked as a non-arrival again unless you reinstate it in Beds24 first.",
-      )
-    )
-      return;
+    closeStayPrompt();
     const taskId = `na-price-${r.reservationNumber}`;
     onUpdate({
       ...r,
@@ -4345,7 +4402,7 @@ export default function ReservationDrawer({
     // already have resold. Direct bookings have no channel to lock.
     setShortenLock(reservation.channel === "Booking.com" || reservation.channel === "Airbnb");
     setShortenError(null);
-    setShortenOpen(true);
+    setStayPrompt({ kind: "shorten", for: reservation.reservationNumber });
   }
 
   async function applyShortening() {
@@ -4357,14 +4414,6 @@ export default function ReservationDrawer({
       return;
     }
     const { plan } = shortenPreview;
-    if (
-      !window.confirm(
-        `Shorten this stay?\n\n${r.checkInDate} → ${r.checkOutDate} becomes ${plan.toArrival} → ${plan.toDeparture} (${describeShortening(plan)}).\n\n` +
-          `${nightsLabel(plan.nightsRemoved)} go back on sale immediately. The price stays at ${formatCurrency(r.price)} — leave it as it is in Beds24, and once the guest's refund is agreed, record it here with “↩︎ Mark partially refunded”.` +
-          (shortenLock ? `\n\n${r.channel} will be blocked from changing this booking, so it can't restore the original dates.` : ""),
-      )
-    )
-      return;
     setShortenBusy(true);
     setShortenError(null);
     try {
@@ -4421,7 +4470,7 @@ export default function ReservationDrawer({
         stayShortened: record,
         issues: withTask,
       });
-      setShortenOpen(false);
+      closeStayPrompt();
     } catch (e) {
       setShortenError(e instanceof Error ? e.message : "Failed to shorten the stay in Beds24");
     } finally {
@@ -4713,9 +4762,12 @@ export default function ReservationDrawer({
     setSendInvoiceDeferral(null);
     setModDriveResults({});
     setModDriveErrors({});
-    // Half-filled shorten dates belong to the booking they were typed for.
-    setShortenOpen(false);
+    // Half-filled shorten dates (and any open stay-action prompt) belong to the
+    // booking they were opened for.
+    setStayPrompt(null);
     setShortenError(null);
+    setNaError(null);
+    setNaPickError(null);
   }, [reservation?.reservationNumber]);
 
   // Re-seed the shorten form whenever the stay's dates move — on opening it, and
@@ -6836,12 +6888,13 @@ export default function ReservationDrawer({
 
           <hr className="border-gray-100" />
 
-          {/* ── 4. Cancellation — promoted out of Payment: the policy is a
-               property of the booking, not of how it was paid. ── */}
+          {/* ── 4. Cancellation — the terms, then the four actions that change
+               the stay itself: guest / host cancellation (red), non-arrival /
+               shortened stay (amber). Each one says what will happen and asks
+               for an OK first. Which apply when: utils/stayActions.ts. ── */}
           <DrawerSection
             title="Cancellation"
             icon={SECTION_ICON.cancellation}
-            defaultOpen={false}
             summary={(() => {
               // The booked rate determines the terms, so it's the one fact worth
               // carrying through the fold.
@@ -6850,32 +6903,352 @@ export default function ReservationDrawer({
             })()}
           >
             <CancellationPolicyPanel reservation={reservation} />
-            {/* Direct guests cancel with us (phone / WhatsApp / email): refund,
-                Beds24 cancel and the guest email in one step. */}
-            {isDirectChannel(reservation.channel) &&
-              !reservation.isCancelled &&
-              !reservation.nonArrival &&
-              can(naUserRole, "refunds", "change") &&
-              reservation.checkOutDate >= pragueToday() && (
-                <GuestCancellation
-                  key={`guest-cancel-${reservation.reservationNumber}`}
-                  reservation={reservation}
-                  onCancelled={(patch) =>
-                    onUpdate({ ...reservation, ...patch, isCancelled: true, status: "cancelled" })
-                  }
-                />
-              )}
+
+            {(() => {
+              const actionCtx = {
+                today: pragueToday(),
+                canRefund: can(naUserRole, "refunds", "change"),
+                canEditBookings: canEditNonArrival,
+              };
+              if (!anyStayActionAllowed(actionCtx)) return null;
+              const blockers = stayActionBlockers(reservation, actionCtx);
+              return (
+                <div className="mt-3 grid grid-cols-2 gap-2">
+                  {/* Direct guests cancel with us (phone / WhatsApp / email):
+                      refund, Beds24 cancel and the guest email in one step. */}
+                  <GuestCancellation
+                    key={`guest-cancel-${reservation.reservationNumber}`}
+                    reservation={reservation}
+                    disabledReason={blockers.guestCancel}
+                    onCancelled={(patch, summary) => {
+                      onUpdate({ ...reservation, ...patch, isCancelled: true, status: "cancelled" });
+                      setStayNote({ for: reservation.reservationNumber, tone: "red", text: summary });
+                    }}
+                  />
+                  <HostCancellation
+                    key={`host-cancel-${reservation.reservationNumber}`}
+                    reservation={reservation}
+                    disabledReason={blockers.hostCancel}
+                    onCancelled={(summary) => {
+                      onUpdate({ ...reservation, isCancelled: true, status: "cancelled" });
+                      setStayNote({ for: reservation.reservationNumber, tone: "red", text: summary });
+                    }}
+                  />
+                  <StayActionButton
+                    tone="amber"
+                    icon={STAY_ACTION_ICON.nonArrival}
+                    label="Non-arrival"
+                    sub="Guest won't come · resell"
+                    hint="The guest can't come and can't cancel on the channel — cancel + lock in Beds24 so the nights can be resold, while they stay charged"
+                    disabledReason={blockers.nonArrival}
+                    onClick={() => {
+                      setNaPicked([]);
+                      setNaPickError(null);
+                      setNaError(null);
+                      setStayPrompt({ kind: "nonArrival", for: reservation.reservationNumber });
+                    }}
+                  />
+                  <StayActionButton
+                    tone="amber"
+                    icon={STAY_ACTION_ICON.shorten}
+                    label="Shortened stay"
+                    sub="Drop nights · resell them"
+                    hint="The guest still comes but drops nights — move the dates in Beds24 and put those nights back on sale"
+                    disabledReason={blockers.shorten}
+                    onClick={openShorten}
+                  />
+                </div>
+              );
+            })()}
+
+            {stayNote && stayNote.for === reservation.reservationNumber && (
+              <p
+                className={`mt-2 rounded-lg border px-3 py-2 text-xs ${
+                  stayNote.tone === "red" ? "border-red-200 bg-red-50 text-red-800" : "border-amber-200 bg-amber-50 text-amber-900"
+                }`}
+              >
+                {stayNote.text}
+              </p>
+            )}
+
+            {/* Non-arrival record — the booking is cancelled + channel-locked in
+                Beds24 (room resold) while the guest stays charged on the OTA;
+                revenue counts the net retained after any channel-side refund. */}
+            {reservation.nonArrival && (
+              <div className="mt-3 rounded-lg border-2 border-amber-200 bg-amber-50/60 px-3 py-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-2 text-sm font-semibold text-amber-900">
+                    <span className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-amber-500 text-white">
+                      {STAY_ACTION_ICON.nonArrival}
+                    </span>
+                    Non-arrival
+                  </span>
+                  {canEditNonArrival && (
+                    <button
+                      onClick={() => setStayPrompt({ kind: "unmarkNonArrival", for: reservation.reservationNumber })}
+                      className="text-[11px] text-amber-700 hover:underline"
+                    >
+                      Remove flag
+                    </button>
+                  )}
+                </div>
+                <p className="text-[11px] text-amber-800 mt-1">
+                  Cancelled &amp; channel-locked in Beds24; guest still charged via {reservation.channel}.
+                </p>
+                <div className="mt-2 flex items-end gap-3 flex-wrap">
+                  <label className="text-[11px] text-amber-800">
+                    Net retained (Kč)
+                    <input
+                      type="number"
+                      min={0}
+                      step={1}
+                      defaultValue={reservation.nonArrivalNetPriceCzk ?? reservation.nonArrival.originalPriceCzk}
+                      onBlur={(e) => setNonArrivalNet(Number(e.target.value))}
+                      disabled={!canEditNonArrival}
+                      className="block w-32 mt-0.5 border border-amber-200 rounded px-2 py-1 text-sm text-amber-950 bg-white focus:outline-none focus:ring-2 focus:ring-amber-400 disabled:opacity-60"
+                    />
+                  </label>
+                  <span className="text-[11px] text-amber-700 pb-1.5">
+                    Original {formatCurrency(reservation.nonArrival.originalPriceCzk)}
+                  </span>
+                </div>
+              </div>
+            )}
+
+            {/* Shortened-stay record. Revenue keeps the original nightly rate:
+                the unused nights' money stays on their original dates until the
+                refund is recorded as a partial refund (shortenedRevenueSpans). */}
+            {reservation.stayShortened && !reservation.nonArrival && !reservation.isCancelled && !reservation.isBlackout && (
+              <div className="mt-3 rounded-lg border-2 border-amber-200 bg-amber-50/60 px-3 py-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-2 text-sm font-semibold text-amber-900">
+                    <span className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-amber-500 text-white">
+                      {STAY_ACTION_ICON.shorten}
+                    </span>
+                    Stay shortened by {nightsLabel(reservation.stayShortened.nightsRemoved)}
+                  </span>
+                  {canEditNonArrival && (
+                    <button
+                      onClick={clearShortening}
+                      className="text-[11px] text-amber-700 hover:underline"
+                      title="Removes this record only — the dates stay as they are in Beds24"
+                    >
+                      Clear record
+                    </button>
+                  )}
+                </div>
+                <p className="text-[11px] text-amber-800 mt-1">
+                  {reservation.stayShortened.fromArrival} → {reservation.stayShortened.fromDeparture}
+                  {"  ⇒  "}
+                  {reservation.stayShortened.toArrival} → {reservation.stayShortened.toDeparture}
+                  {reservation.stayShortened.channelLocked && " · channel updates blocked"}
+                </p>
+                {reservation.stayShortened.reason && (
+                  <p className="text-[11px] text-amber-700 mt-0.5 italic">{reservation.stayShortened.reason}</p>
+                )}
+                <ShortenedRevenueNote reservation={reservation} />
+              </div>
+            )}
+
+            {/* ── The prompts behind the amber actions ── */}
+            {promptOpen("nonArrival") &&
+              (() => {
+                const r = reservation;
+                const multi = naApartments;
+                const picked = multi ? multi.filter((a) => naPicked.includes(a.reservationNumber)) : [];
+                const keeps = multi ? multi.filter((a) => !naPicked.includes(a.reservationNumber)) : [];
+                const rooms = (list: { room: string }[]) => list.map((a) => a.room).join(" + ");
+                return (
+                  <ConfirmPrompt
+                    tone="amber"
+                    icon={STAY_ACTION_ICON.nonArrival}
+                    title="Non-arrival"
+                    subtitle={stayLine(r)}
+                    happens={
+                      multi
+                        ? [
+                            picked.length > 0
+                              ? picked.length === 1
+                                ? `${rooms(picked)} is cancelled in Beds24 on its own booking and locked against ${r.channel} changes — its nights can be resold.`
+                                : `${rooms(picked)} are cancelled in Beds24, each on its own booking, and locked against ${r.channel} changes — the nights can be resold.`
+                              : "Pick the apartments that didn't arrive — each is cancelled in Beds24 on its own booking and resold.",
+                            `${r.firstName} ${r.lastName} stays booked and charged on ${r.channel} — nothing changes there.`,
+                            "Each counts in revenue at its own price until you set the net retained.",
+                            ...(picked.length > 0 && keeps.length > 0 ? [`${rooms(keeps)} stay booked as they are.`] : []),
+                          ]
+                        : [
+                            `The booking is cancelled in Beds24 and locked against ${r.channel} changes, so the nights can be resold.`,
+                            `${r.firstName} ${r.lastName} stays booked and charged on ${r.channel} — nothing changes there.`,
+                            `Revenue keeps counting ${formatCurrency(r.price)} until you set the net retained — a task for it is added for check-out day.`,
+                          ]
+                    }
+                    error={multi ? naPickError : naError}
+                    okLabel={multi && naPicked.length > 0 ? `OK — mark ${naPicked.length} as non-arrival` : "OK — mark as non-arrival"}
+                    busyLabel="Marking…"
+                    busy={naBusy}
+                    okDisabled={!!multi && naPicked.length === 0}
+                    okHint={multi && naPicked.length === 0 ? "Pick at least one apartment" : null}
+                    onOk={multi ? markApartmentsNonArrival : markNonArrival}
+                    onCancel={closeStayPrompt}
+                  >
+                    {multi && (
+                      <div>
+                        <p className="mb-1.5 text-[11px] font-semibold uppercase tracking-wide text-gray-400">
+                          Which apartments didn&apos;t arrive?
+                        </p>
+                        <div className="space-y-1">
+                          {multi.map((a) => (
+                            <label key={a.reservationNumber} className="flex items-center gap-2 text-sm text-gray-800 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={naPicked.includes(a.reservationNumber)}
+                                onChange={(e) =>
+                                  setNaPicked((prev) =>
+                                    e.target.checked
+                                      ? [...prev, a.reservationNumber]
+                                      : prev.filter((n) => n !== a.reservationNumber),
+                                  )
+                                }
+                                disabled={naBusy}
+                                className="accent-amber-600"
+                              />
+                              <span className="font-medium">{a.room}</span>
+                              <span className="text-[11px] text-gray-400">{a.reservationNumber}</span>
+                              <span className="ml-auto text-xs tabular-nums">{formatCurrency(a.priceCzk)}</span>
+                            </label>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </ConfirmPrompt>
+                );
+              })()}
+
+            {promptOpen("unmarkNonArrival") && (
+              <ConfirmPrompt
+                tone="amber"
+                icon={STAY_ACTION_ICON.nonArrival}
+                title="Remove the non-arrival flag?"
+                subtitle={stayLine(reservation)}
+                happens={[
+                  "The non-arrival flag and its “set the final price” task are removed.",
+                  "The booking stays cancelled in Beds24 — nothing changes there.",
+                  "It drops out of revenue, and can't be marked as a non-arrival again unless you reinstate it in Beds24 first.",
+                ]}
+                okLabel="OK — remove flag"
+                onOk={unmarkNonArrival}
+                onCancel={closeStayPrompt}
+              />
+            )}
+
+            {promptOpen("shorten") &&
+              (() => {
+                const r = reservation;
+                const untouched = shortenArrival === r.checkInDate && shortenDeparture === r.checkOutDate;
+                const ok = shortenPreview?.ok ? shortenPreview.plan : null;
+                const lockable = r.channel === "Booking.com" || r.channel === "Airbnb";
+                return (
+                  <ConfirmPrompt
+                    tone="amber"
+                    icon={STAY_ACTION_ICON.shorten}
+                    title="Shortened stay"
+                    subtitle={stayLine(r)}
+                    happens={
+                      ok
+                        ? [
+                            `${formatDate(r.checkInDate)} → ${formatDate(r.checkOutDate)} becomes ${formatDate(ok.toArrival)} → ${formatDate(ok.toDeparture)} (${describeShortening(ok)}).`,
+                            `${nightsLabel(ok.nightsRemoved)} ${ok.nightsRemoved === 1 ? "goes" : "go"} back on sale straight away.`,
+                            `The price stays at ${formatCurrency(r.price)} — leave it in Beds24. Once the guest's refund is agreed, record it with “↩︎ Mark partially refunded”.`,
+                            ...(lockable && shortenLock
+                              ? [`${r.channel} is blocked from changing this booking, so it can't restore the original dates.`]
+                              : []),
+                          ]
+                        : [
+                            "The dates move in Beds24 and the nights dropped go back on sale straight away.",
+                            `The price stays at ${formatCurrency(r.price)} — record the guest's refund with “↩︎ Mark partially refunded” once agreed.`,
+                          ]
+                    }
+                    error={shortenError}
+                    okLabel="OK — shorten in Beds24"
+                    busyLabel="Shortening…"
+                    busy={shortenBusy}
+                    okDisabled={!ok}
+                    okHint={untouched ? "Move a date first" : null}
+                    onOk={applyShortening}
+                    onCancel={closeStayPrompt}
+                  >
+                    <div className="flex items-end gap-3 flex-wrap">
+                      <label className="text-[11px] font-medium text-gray-500">
+                        New check-in
+                        <input
+                          type="date"
+                          value={shortenArrival}
+                          min={r.checkInDate}
+                          max={r.checkOutDate}
+                          disabled={r.checkInDate <= pragueToday()}
+                          onChange={(e) => { setShortenArrival(e.target.value); setShortenError(null); }}
+                          className="block mt-0.5 border border-gray-300 rounded-md px-2 py-1 text-sm text-gray-800 bg-white focus:outline-none focus:ring-2 focus:ring-amber-300 disabled:opacity-60 disabled:bg-gray-50"
+                          title={r.checkInDate <= pragueToday() ? "The stay has already started — only the check-out can move" : undefined}
+                        />
+                      </label>
+                      <label className="text-[11px] font-medium text-gray-500">
+                        New check-out
+                        <input
+                          type="date"
+                          value={shortenDeparture}
+                          min={r.checkInDate}
+                          max={r.checkOutDate}
+                          onChange={(e) => { setShortenDeparture(e.target.value); setShortenError(null); }}
+                          className="block mt-0.5 border border-gray-300 rounded-md px-2 py-1 text-sm text-gray-800 bg-white focus:outline-none focus:ring-2 focus:ring-amber-300"
+                        />
+                      </label>
+                    </div>
+                    {!untouched && shortenPreview && !shortenPreview.ok && (
+                      <p className="mt-1.5 text-[11px] text-red-600">{shortenPreview.error}</p>
+                    )}
+                    <input
+                      type="text"
+                      value={shortenReason}
+                      onChange={(e) => setShortenReason(e.target.value)}
+                      placeholder="Why (optional) — e.g. guest flying home a day early"
+                      className="mt-3 w-full border border-gray-300 rounded-md px-2.5 py-1.5 text-sm text-gray-800 placeholder-gray-300 bg-white focus:outline-none focus:ring-2 focus:ring-amber-300"
+                    />
+                    {lockable && (
+                      <label className="mt-3 flex items-start gap-1.5 text-[11px] text-gray-600">
+                        <input
+                          type="checkbox"
+                          checked={shortenLock}
+                          onChange={(e) => setShortenLock(e.target.checked)}
+                          className="mt-0.5 accent-amber-600"
+                        />
+                        <span>
+                          Block {r.channel} from changing this booking. Recommended — it still holds the original dates
+                          and could otherwise re-block the freed nights. Genuine channel-side changes stop arriving too,
+                          until you unlock it in Beds24.
+                        </span>
+                      </label>
+                    )}
+                  </ConfirmPrompt>
+                );
+              })()}
           </DrawerSection>
 
           <hr className="border-gray-100" />
 
-          {/* ── 5. Reservation Management — the drawer's action centre, and the
-               reason it stays open. Two task lists split by who acts:
-               OPERATIONS is room-level work (the cleaner-facing ones reach the
-               cleaning app), ADMIN falls on the operator and carries the booking
-               actions that belong with it. Guest record follows underneath. ── */}
+          {/* ── 5. Reservation Management — what the stay needs, in the order
+               it's reached for: stay requests (early check-in, late checkout,
+               mid-stay cleaning), an errand for the cleaners, an admin task for
+               the operator, then notes and the guest record. Actions that change
+               the booking itself live in Cancellation above. ── */}
           <DrawerSection title="Reservation Management" icon={SECTION_ICON.management}>
-            <TaskKindHeader kind="ops" />
+            <StayRequests
+              key={`stay-${reservation.reservationNumber}`}
+              reservation={reservation}
+              onAdd={addIssue}
+              onUpdateIssue={updateIssue}
+              onDelete={deleteIssue}
+              onPerkOverride={(v) => onUpdate({ ...reservation, perkOverrides: v })}
+            />
             <ErrandBox
               key={`errand-${reservation.reservationNumber}`}
               reservation={reservation}
@@ -6884,275 +7257,6 @@ export default function ReservationDrawer({
               onToggleResolved={toggleIssueResolved}
               onDelete={deleteIssue}
             />
-            <StayRequests
-              key={`stay-${reservation.reservationNumber}`}
-              reservation={reservation}
-              onAdd={addIssue}
-              onUpdateIssue={updateIssue}
-              onDelete={deleteIssue}
-            />
-
-            <hr className="border-gray-100 my-4" />
-            <TaskKindHeader kind="admin" />
-            {/* Non-arrival — guest can't come and can't cancel on the OTA. Marking
-                it cancels + channel-locks the booking in Beds24 (frees the room to
-                resell) while the guest stays charged on the OTA; revenue counts the
-                net retained after any channel-side refund, set below. Not offered
-                on a booking already cancelled in Beds24 (see utils/nonArrival). */}
-            <div className="mt-3">
-              {reservation.nonArrival ? (
-                <div className="rounded-lg border border-purple-300 bg-purple-50 px-3 py-2.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="inline-flex items-center gap-1.5 text-sm font-medium text-purple-800">
-                      🚨 Non-arrival
-                    </span>
-                    {canEditNonArrival && (
-                      <button
-                        onClick={unmarkNonArrival}
-                        className="text-[11px] text-purple-600 hover:underline"
-                      >
-                        Remove flag
-                      </button>
-                    )}
-                  </div>
-                  <p className="text-[11px] text-purple-600 mt-0.5">
-                    Cancelled &amp; channel-locked in Beds24; guest still charged via {reservation.channel}.
-                  </p>
-                  <div className="mt-2 flex items-end gap-3 flex-wrap">
-                    <label className="text-[11px] text-purple-700">
-                      Net retained (Kč)
-                      <input
-                        type="number"
-                        min={0}
-                        step={1}
-                        defaultValue={reservation.nonArrivalNetPriceCzk ?? reservation.nonArrival.originalPriceCzk}
-                        onBlur={(e) => setNonArrivalNet(Number(e.target.value))}
-                        disabled={!canEditNonArrival}
-                        className="block w-32 mt-0.5 border border-purple-200 rounded px-2 py-1 text-sm text-purple-900 bg-white focus:outline-none focus:ring-2 focus:ring-purple-400 disabled:opacity-60"
-                      />
-                    </label>
-                    <span className="text-[11px] text-purple-500 pb-1.5">
-                      Original {formatCurrency(reservation.nonArrival.originalPriceCzk)}
-                    </span>
-                  </div>
-                </div>
-              ) : canEditNonArrival && !nonArrivalBlockReason(reservation) && naApartments ? (
-                naPickOpen ? (
-                  <div className="rounded-lg border border-purple-200 bg-purple-50/60 px-3 py-2.5">
-                    <p className="text-xs font-medium text-purple-800">Which apartments didn&apos;t arrive?</p>
-                    <p className="text-[11px] text-purple-600 mt-0.5">
-                      Each one picked is cancelled in Beds24 on its own booking and resold; the rest stay booked.
-                    </p>
-                    <div className="mt-2 space-y-1">
-                      {naApartments.map((a) => (
-                        <label key={a.reservationNumber} className="flex items-center gap-2 text-sm text-purple-900 cursor-pointer">
-                          <input
-                            type="checkbox"
-                            checked={naPicked.includes(a.reservationNumber)}
-                            onChange={(e) =>
-                              setNaPicked((prev) =>
-                                e.target.checked
-                                  ? [...prev, a.reservationNumber]
-                                  : prev.filter((n) => n !== a.reservationNumber),
-                              )
-                            }
-                            disabled={naBusy}
-                            className="accent-purple-600"
-                          />
-                          <span className="font-medium">{a.room}</span>
-                          <span className="text-[11px] text-purple-500">{a.reservationNumber}</span>
-                          <span className="ml-auto text-xs tabular-nums">{formatCurrency(a.priceCzk)}</span>
-                        </label>
-                      ))}
-                    </div>
-                    {naPickError && <p className="text-[11px] text-red-600 mt-2">{naPickError}</p>}
-                    <div className="mt-2.5 flex items-center gap-2">
-                      <button
-                        onClick={markApartmentsNonArrival}
-                        disabled={naBusy || naPicked.length === 0}
-                        className="px-3 py-1.5 text-xs font-medium text-white bg-purple-600 rounded-lg hover:bg-purple-700 disabled:opacity-50"
-                      >
-                        {naBusy ? "Marking…" : naPicked.length > 0 ? `Mark ${naPicked.length} as non-arrival` : "Mark as non-arrival"}
-                      </button>
-                      <button
-                        onClick={() => { setNaPickFor(null); setNaPicked([]); setNaPickError(null); }}
-                        disabled={naBusy}
-                        className="px-2 py-1.5 text-xs text-purple-700 hover:underline disabled:opacity-50"
-                      >
-                        Cancel
-                      </button>
-                    </div>
-                  </div>
-                ) : (
-                  <button
-                    onClick={() => { setNaPickFor(reservation.reservationNumber); setNaPicked([]); setNaPickError(null); }}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-purple-700 border border-purple-200 rounded-lg hover:bg-purple-50 transition-colors"
-                    title="Some or all of the guests can't come and can't cancel on the OTA — pick the apartments to cancel + lock in Beds24 for resale while still charging"
-                  >
-                    🚨 Mark as non-arrival…
-                  </button>
-                )
-              ) : canEditNonArrival && !nonArrivalBlockReason(reservation) ? (
-                <button
-                  onClick={markNonArrival}
-                  disabled={naBusy}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-purple-700 border border-purple-200 rounded-lg hover:bg-purple-50 transition-colors disabled:opacity-50"
-                  title="Guest can't come and can't cancel on the OTA — cancel + lock in Beds24 to free the room for resale while still charging"
-                >
-                  🚨 {naBusy ? "Marking…" : "Mark as non-arrival"}
-                </button>
-              ) : null}
-            </div>
-
-            {/* Shorten stay — the guest still comes but drops nights (or leaves
-                early). Moves the dates in Beds24, freeing the trimmed nights for
-                resale straight away, and leaves the price alone. Revenue keeps
-                the original nightly rate: the unused nights' money stays on
-                their original dates until the refund is recorded as a partial
-                refund (see shortenedRevenueSpans). Not offered on non-arrivals
-                or cancellations — those nights are already free. */}
-            {!reservation.nonArrival && !reservation.isCancelled && !reservation.isBlackout && (
-              <div className="mt-2">
-                {reservation.stayShortened && (
-                  <div className="rounded-lg border border-sky-300 bg-sky-50 px-3 py-2.5 mb-2">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="inline-flex items-center gap-1.5 text-sm font-medium text-sky-800">
-                        ✂️ Stay shortened by {nightsLabel(reservation.stayShortened.nightsRemoved)}
-                      </span>
-                      {canEditNonArrival && (
-                        <button
-                          onClick={clearShortening}
-                          className="text-[11px] text-sky-600 hover:underline"
-                          title="Removes this record only — the dates stay as they are in Beds24"
-                        >
-                          Clear record
-                        </button>
-                      )}
-                    </div>
-                    <p className="text-[11px] text-sky-700 mt-0.5">
-                      {reservation.stayShortened.fromArrival} → {reservation.stayShortened.fromDeparture}
-                      {"  ⇒  "}
-                      {reservation.stayShortened.toArrival} → {reservation.stayShortened.toDeparture}
-                      {reservation.stayShortened.channelLocked && " · channel updates blocked"}
-                    </p>
-                    {reservation.stayShortened.reason && (
-                      <p className="text-[11px] text-sky-600 mt-0.5 italic">
-                        {reservation.stayShortened.reason}
-                      </p>
-                    )}
-                    <ShortenedRevenueNote reservation={reservation} />
-                  </div>
-                )}
-
-                {canEditNonArrival && reservation.numberOfNights > 1 && (
-                  shortenOpen ? (
-                    <div className="rounded-lg border border-sky-300 bg-sky-50 px-3 py-2.5">
-                      <div className="text-sm font-medium text-sky-800">✂️ Shorten stay</div>
-                      <p className="text-[11px] text-sky-600 mt-0.5">
-                        Moves the dates in Beds24 and puts the trimmed nights back on sale. Leave the Beds24
-                        price as it is: the unused nights stay as revenue on their original dates until you
-                        record the guest&apos;s refund with “↩︎ Mark partially refunded”.
-                      </p>
-                      <div className="mt-2 flex items-end gap-3 flex-wrap">
-                        <label className="text-[11px] text-sky-700">
-                          New check-in
-                          <input
-                            type="date"
-                            value={shortenArrival}
-                            min={reservation.checkInDate}
-                            max={reservation.checkOutDate}
-                            disabled={reservation.checkInDate <= pragueToday()}
-                            onChange={(e) => { setShortenArrival(e.target.value); setShortenError(null); }}
-                            className="block mt-0.5 border border-sky-200 rounded px-2 py-1 text-sm text-sky-900 bg-white focus:outline-none focus:ring-2 focus:ring-sky-400 disabled:opacity-60 disabled:bg-sky-50"
-                            title={
-                              reservation.checkInDate <= pragueToday()
-                                ? "The stay has already started — only the check-out can move"
-                                : undefined
-                            }
-                          />
-                        </label>
-                        <label className="text-[11px] text-sky-700">
-                          New check-out
-                          <input
-                            type="date"
-                            value={shortenDeparture}
-                            min={reservation.checkInDate}
-                            max={reservation.checkOutDate}
-                            onChange={(e) => { setShortenDeparture(e.target.value); setShortenError(null); }}
-                            className="block mt-0.5 border border-sky-200 rounded px-2 py-1 text-sm text-sky-900 bg-white focus:outline-none focus:ring-2 focus:ring-sky-400"
-                          />
-                        </label>
-                      </div>
-                      <input
-                        type="text"
-                        value={shortenReason}
-                        onChange={(e) => setShortenReason(e.target.value)}
-                        placeholder="Why (optional) — e.g. guest flying home a day early"
-                        className="mt-2 w-full border border-sky-200 rounded px-2 py-1 text-sm text-sky-900 bg-white focus:outline-none focus:ring-2 focus:ring-sky-400"
-                      />
-                      {(reservation.channel === "Booking.com" || reservation.channel === "Airbnb") && (
-                        <label className="mt-2 flex items-start gap-1.5 text-[11px] text-sky-700">
-                          <input
-                            type="checkbox"
-                            checked={shortenLock}
-                            onChange={(e) => setShortenLock(e.target.checked)}
-                            className="mt-0.5"
-                          />
-                          <span>
-                            Block {reservation.channel} from changing this booking. Recommended — it still holds
-                            the original dates and could otherwise re-block the freed nights. Genuine
-                            channel-side changes stop arriving too, until you unlock it in Beds24.
-                          </span>
-                        </label>
-                      )}
-                      <p className="text-[11px] mt-2">
-                        {shortenArrival === reservation.checkInDate &&
-                        shortenDeparture === reservation.checkOutDate ? (
-                          // Untouched form — a hint, not an error the operator caused.
-                          <span className="text-sky-600">
-                            Move a date to see what gets freed. Currently{" "}
-                            {reservation.checkInDate} → {reservation.checkOutDate}.
-                          </span>
-                        ) : shortenPreview && !shortenPreview.ok ? (
-                          <span className="text-red-600">{shortenPreview.error}</span>
-                        ) : shortenPreview ? (
-                          <span className="text-sky-800 font-medium">
-                            {describeShortening(shortenPreview.plan)} ·{" "}
-                            {nightsLabel(shortenPreview.plan.nightsRemoved)} back on sale
-                          </span>
-                        ) : null}
-                      </p>
-                      {shortenError && <p className="text-[11px] text-red-600 mt-1">{shortenError}</p>}
-                      <div className="mt-2 flex items-center gap-2">
-                        <button
-                          onClick={applyShortening}
-                          disabled={shortenBusy || !shortenPreview?.ok}
-                          className="px-3 py-1.5 text-xs font-medium text-white bg-sky-600 rounded-lg hover:bg-sky-700 transition-colors disabled:opacity-50"
-                        >
-                          {shortenBusy ? "Shortening…" : "Shorten in Beds24"}
-                        </button>
-                        <button
-                          onClick={() => setShortenOpen(false)}
-                          disabled={shortenBusy}
-                          className="px-3 py-1.5 text-xs text-sky-700 hover:underline disabled:opacity-50"
-                        >
-                          Cancel
-                        </button>
-                      </div>
-                    </div>
-                  ) : (
-                    <button
-                      onClick={openShorten}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-sky-700 border border-sky-200 rounded-lg hover:bg-sky-50 transition-colors"
-                      title="Guest is still coming but wants a night off the stay — move the dates in Beds24 and free those nights for resale"
-                    >
-                      ✂️ Shorten stay
-                    </button>
-                  )
-                )}
-              </div>
-            )}
-
             <div className="mt-3">
               <AdminTaskBlock
                 key={`admin-${reservation.reservationNumber}`}
