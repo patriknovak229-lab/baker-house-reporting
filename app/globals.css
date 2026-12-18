@@ -5,9 +5,18 @@
    make the whole document scroll horizontally — which lets the operator
    "slide" the layout to one side and lose their place. Individual wide
    pieces (tables, calendar grid) still scroll inside their own containers
-   that have their own overflow-x-auto. */
+   that have their own overflow-x-auto.
+
+   CLIP, not hidden: `hidden` makes <body> a scroll container, and then every
+   position: sticky element (the nav, the VAT section bar) silently stops
+   sticking. The value goes through a custom property because the CSS
+   pipeline otherwise rewrites `clip` back to `hidden` as an old-browser
+   fallback. */
+:root {
+  --page-overflow-x: clip;
+}
 html, body {
-  overflow-x: hidden;
+  overflow-x: var(--page-overflow-x);
   max-width: 100vw;
 }
 

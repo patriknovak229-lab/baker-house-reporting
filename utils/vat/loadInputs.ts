@@ -177,7 +177,8 @@ export async function loadVatData(): Promise<VatData> {
 export function monthResult(data: VatData, month: string, today = pragueToday()): VatMonthResult {
   const r = computeVatMonth({ ...data.input, month, today }, data.revenue);
   const threshold = computeThreshold(data.revenue, Number(month.slice(0, 4)));
-  const extra = thresholdFlags(threshold, data.settings.config.payerFrom);
+  const cfg = data.settings.config;
+  const extra = thresholdFlags(threshold, cfg.payerFrom, !!cfg.payerDecisionRef);
   for (const w of data.sourceWarnings) extra.push({ code: 'DATA_SOURCE', severity: 'warning', title: w });
   const order = { error: 0, warning: 1, info: 2 } as const;
   r.flags = [...extra, ...r.flags].sort((a, b) => order[a.severity] - order[b.severity]);

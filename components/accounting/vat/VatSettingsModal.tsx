@@ -10,7 +10,11 @@ interface Props {
 }
 
 const FIELDS: Array<{ key: keyof VatConfig; label: string; hint?: string; group: string; type?: string }> = [
-  { key: 'payerFrom', label: 'VAT payer from', hint: 'Registration effective date. Months before it are simulations.', group: 'Registration', type: 'date' },
+  { key: 'identifiedFrom', label: 'Identified person from (§ 6h)', hint: 'Ends the day before "VAT payer from".', group: 'Registration', type: 'date' },
+  { key: 'identifiedDecisionRef', label: 'Identified person — decision čj.', group: 'Registration' },
+  { key: 'payerFrom', label: 'VAT payer from (§ 6f)', hint: 'Registration effective date. Months before it are what-ifs.', group: 'Registration', type: 'date' },
+  { key: 'payerDecisionRef', label: 'VAT payer — decision čj.', hint: 'Once set, the turnover-threshold warning stops.', group: 'Registration' },
+  { key: 'registrationNote', label: 'Note in the registration banner', hint: 'e.g. DIČ not in VIES yet', group: 'Registration' },
   { key: 'dic', label: 'DIČ (digits, no CZ)', group: 'Registration' },
   { key: 'cUfo', label: 'Tax office code (c_ufo)', hint: '461 = FÚ pro Jihomoravský kraj', group: 'Registration' },
   { key: 'cPracufo', label: 'Workplace code (c_pracufo)', hint: '3003 = ÚzP Brno III', group: 'Registration' },
@@ -36,7 +40,7 @@ export default function VatSettingsModal({ config, canEdit, onClose, onSave }: P
   const [error, setError] = useState<string | null>(null);
 
   const set = (key: keyof VatConfig, value: string) =>
-    setDraft((d) => ({ ...d, [key]: key === 'payerFrom' ? (value || null) : value }));
+    setDraft((d) => ({ ...d, [key]: key === 'payerFrom' || key === 'identifiedFrom' ? (value || null) : value }));
 
   async function save() {
     setSaving(true);

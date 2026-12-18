@@ -16,6 +16,29 @@ describe('vat settings sanitiser', () => {
     expect(() => sanitizeVatSettings({ otaDocuments: { g1: [{ number: 'X'.repeat(61), date: '2026-07-31', amountHal: 1 }] } })).toThrow();
   });
 
+  it('keeps the registration timeline and a clean filing register', () => {
+    const s = sanitizeVatSettings({
+      config: { identifiedFrom: '2026-01-31', payerFrom: '2026-12-19', payerDecisionRef: ' 1234/26 ' },
+      filings: {
+        '2026-10': { status: 'filed', payerType: 'I', dpSubmission: ' 500000001 ', taxCzk: 5000, filedOn: '2026-12-18', paidOn: '2026-12-18', bogus: 1 },
+        '2026-11': { status: 'weird', note: '  waiting for Booking  ' },
+        'not-a-month': { status: 'filed' },
+      },
+    });
+    expect(s.config.identifiedFrom).toBe('2026-01-31');
+    expect(s.config.payerDecisionRef).toBe('1234/26');
+    expect(s.filings).toEqual({
+      '2026-10': { status: 'filed', payerType: 'I', dpSubmission: '500000001', taxCzk: 5000, filedOn: '2026-12-18', paidOn: '2026-12-18' },
+      '2026-11': { status: 'open', note: 'waiting for Booking' },
+    });
+  });
+
+  it('rejects an impossible timeline and fractional tax', () => {
+    expect(() => sanitizeVatSettings({ config: { identifiedFrom: '2026-12-19', payerFrom: '2026-12-19' } })).toThrow();
+    expect(() => sanitizeVatSettings({ filings: { '2026-10': { status: 'filed', taxCzk: 10.5 } } })).toThrow();
+    expect(() => sanitizeVatSettings({ filings: { '2026-10': { status: 'filed', paidOn: '18.12.2026' } } })).toThrow();
+  });
+
   it('drops empty documents and unknown decisions', () => {
     const s = sanitizeVatSettings({
       otaDocuments: { g1: [{ number: ' ', date: '2026-07-31', amountHal: 1 }], g2: [{ number: '1000-2', date: '2026-07-31', amountHal: 6331229 }] },

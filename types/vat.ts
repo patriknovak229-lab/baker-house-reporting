@@ -16,6 +16,18 @@ export type VatSeverity = 'error' | 'warning' | 'info';
 export interface VatConfig {
   /** ISO date the company became a VAT payer. null → every month is a simulation. */
   payerFrom: string | null;
+  /**
+   * ISO date the company became an identified person (§ 6h ZDPH). The status
+   * ends the day before `payerFrom`. An identified person files the VAT return
+   * (typ_platce "I") only for reverse-charge purchases and never a control statement.
+   */
+  identifiedFrom: string | null;
+  /** Tax-office decision reference (čj.) for the identified-person registration. */
+  identifiedDecisionRef: string;
+  /** Tax-office decision reference (čj.) for the VAT-payer registration. */
+  payerDecisionRef: string;
+  /** Free-text note shown in the registration banner (e.g. "DIČ not in VIES yet"). */
+  registrationNote: string;
   /** DIČ digits without the "CZ" prefix. */
   dic: string;
   companyName: string;
@@ -59,8 +71,32 @@ export interface VatAcknowledgement {
   by: string;
 }
 
+/**
+ * One month in the filing register: what was actually filed and paid.
+ * 'open' = not filed yet (the note says what it waits for); 'not_required' =
+ * nothing to file for the month (e.g. an identified person with no reverse charge).
+ */
+export type VatFilingStatus = 'open' | 'filed' | 'not_required';
+
+export interface VatFiling {
+  status: VatFilingStatus;
+  /** typ_platce on the filed VAT return: 'I' identified person, 'P' VAT payer. */
+  payerType?: 'I' | 'P';
+  /** Podací číslo of the VAT return (DPHDP3). */
+  dpSubmission?: string;
+  /** Podací číslo of the control statement (DPHKH1) — VAT-payer months only. */
+  khSubmission?: string;
+  /** Tax declared on the return, whole Kč (negative = excess deduction). */
+  taxCzk?: number;
+  filedOn?: string;
+  paidOn?: string;
+  note?: string;
+}
+
 export interface VatSettings {
   config: VatConfig;
+  /** 'YYYY-MM' → what was filed for that month. */
+  filings: Record<string, VatFiling>;
   /** settlementGroupId → the OTA's own tax documents for that settlement. */
   otaDocuments: Record<string, OtaTaxDocument[]>;
   /** Flag decision key → the operator's choice (overrides the default). */

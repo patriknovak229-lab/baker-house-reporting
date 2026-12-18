@@ -1,9 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { requireAccess } from '@/utils/authGuard';
 import { readVatSettings, sanitizeVatSettings, writeVatSettings } from '@/data-access/vatSettings';
-import type { OtaTaxDocument, VatConfig, VatDecision } from '@/types/vat';
+import type { OtaTaxDocument, VatConfig, VatDecision, VatFiling } from '@/types/vat';
 
-// GET /api/vat/settings — registration date, filing identity, OTA document numbers, flag decisions.
+// GET /api/vat/settings — registration dates, filing identity + register, OTA document numbers, flag decisions.
 export async function GET() {
   const guard = await requireAccess('accounting', 'view');
   if ('error' in guard) return guard.error;
@@ -12,6 +12,8 @@ export async function GET() {
 
 interface SettingsPatch {
   config?: Partial<VatConfig>;
+  /** 'YYYY-MM' → the month's filing record; null removes it. */
+  filings?: Record<string, VatFiling | null>;
   /** groupId → documents; null or [] removes the entry. */
   otaDocuments?: Record<string, OtaTaxDocument[] | null>;
   /** decision key → decision; null resets to the engine default. */
@@ -33,6 +35,11 @@ export async function PUT(req: NextRequest) {
   }
   try {
     const current = await readVatSettings();
+    const filings = { ...current.filings };
+    for (const [month, filing] of Object.entries(patch.filings ?? {})) {
+      if (filing === null) delete filings[month];
+      else filings[month] = filing;
+    }
     const otaDocuments = { ...current.otaDocuments };
     for (const [groupId, docs] of Object.entries(patch.otaDocuments ?? {})) {
       if (!docs || docs.length === 0) delete otaDocuments[groupId];
@@ -50,6 +57,7 @@ export async function PUT(req: NextRequest) {
     }
     const merged = sanitizeVatSettings({
       config: { ...current.config, ...(patch.config ?? {}) },
+      filings,
       otaDocuments,
       decisions,
       acknowledged,

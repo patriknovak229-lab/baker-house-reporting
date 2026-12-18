@@ -10,6 +10,10 @@ import { toHal } from './money';
 
 export const DEFAULT_VAT_CONFIG: VatConfig = {
   payerFrom: null,
+  identifiedFrom: null,
+  identifiedDecisionRef: '',
+  payerDecisionRef: '',
+  registrationNote: '',
   dic: '19876106',
   companyName: 'TRUTHSEEKER s.r.o.',
   street: 'Šumavská',

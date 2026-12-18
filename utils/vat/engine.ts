@@ -32,6 +32,7 @@ import {
 } from './config';
 import { addDays, daysBetween, filingDeadline, monthEnd, monthStart, prevMonth } from './czechCalendar';
 import { khXmlIssues } from './khXml';
+import { monthRegime } from './regime';
 
 // ─── Normalised inputs ───────────────────────────────────────────────────────
 
@@ -452,14 +453,20 @@ export function computeVatMonth(input: VatEngineInput, prebuilt?: RevenueBuild):
   const inPeriod = (d: string) => d >= periodStart && d <= mEnd;
   const bag = new FlagBag();
 
-  if (!live) {
+  const regime = monthRegime(month, cfg);
+  if (!live && regime.regime === 'identified') {
+    bag.add('SIMULATION', 'info', 'Identified person this month — the figures are a what-if as a VAT payer',
+      'An identified person (§ 6h) files the VAT return (typ_platce I) only for reverse-charge purchases — no output VAT, no deductions, no control statement. What was actually filed is in the filing register.');
+  } else if (!live) {
     bag.add('SIMULATION', 'info', 'Simulation — the company is not a VAT payer for this month',
       cfg.payerFrom
         ? `VAT registration is set from ${cfg.payerFrom}. Nothing for this month is filed.`
         : 'Set the VAT registration date in the VAT settings once it is known. Until then every month is a what-if.');
   } else if (periodStart !== mStart) {
     bag.add('PARTIAL_PERIOD', 'warning', `First VAT period: ${periodStart} – ${mEnd}`,
-      'Only sales and purchases from the registration date are counted. OTA settlements cover the whole month — split them by stay date.');
+      regime.regime === 'transition'
+        ? 'Transition month: identified person until the day before, VAT payer from this date. Only sales and purchases from the registration date are counted here; how to file the identified-person part is for the accountant to confirm. OTA settlements cover the whole month — split them by stay date.'
+        : 'Only sales and purchases from the registration date are counted. OTA settlements cover the whole month — split them by stay date.');
   }
 
   // ── Revenue
@@ -933,8 +940,10 @@ export function computeThreshold(rev: RevenueBuild, year: number): VatThreshold 
 }
 
 /** Flags for the registration thresholds, shown on every month of the year. */
-export function thresholdFlags(t: VatThreshold, payerFrom: string | null): VatFlag[] {
+export function thresholdFlags(t: VatThreshold, payerFrom: string | null, registrationDecided = false): VatFlag[] {
   const flags: VatFlag[] = [];
+  // Once the tax office has decided the registration, its date is the law for us — nothing left to warn about.
+  if (registrationDecided && payerFrom) return flags;
   if (t.crossedImmediate && (!payerFrom || payerFrom > monthEnd(t.crossedImmediate))) {
     flags.push({ code: 'THRESHOLD_IMMEDIATE', severity: 'warning',
       title: `Turnover passed 2 536 500 Kč in ${t.crossedImmediate} — VAT payer from the next day`,
