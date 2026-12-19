@@ -44,6 +44,7 @@ describe('filingState', () => {
     expect(filingState('2026-11', nov, { status: 'open', note: 'waiting' }, '2026-12-18')).toEqual({ state: 'open', deadline: '2026-12-28', daysLeft: 10 });
     expect(filingState('2026-11', nov, undefined, '2026-12-29').state).toBe('overdue');
     expect(filingState('2026-12', monthRegime('2026-12', cfg), undefined, '2026-12-18').state).toBe('in_progress');
+    expect(filingState('2027-03', monthRegime('2027-03', cfg), undefined, '2027-02-10').state).toBe('upcoming');
   });
 });
 

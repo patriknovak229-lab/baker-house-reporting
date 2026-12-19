@@ -68,6 +68,7 @@ export default function VatControlStatement({ id, step, r, regime, filing, state
 
       {/* Filing status */}
       <StatusStrip regime={regime} filing={filing} canEdit={canEdit} onEditFiling={onEditFiling} />
+      <BooksThrough r={r} empty={r.a2.length + r.revenue.lines.length + r.b2.length + r.b3.docs.length + r.excluded.length === 0} />
 
       {/* Section tiles = tabs */}
       <div className="grid grid-cols-2 md:grid-cols-5 gap-2 mt-4">
@@ -103,6 +104,27 @@ export default function VatControlStatement({ id, step, r, regime, filing, state
       {/* Section C */}
       <SectionC r={r} />
     </SectionCard>
+  );
+}
+
+/** How far each source reaches — tells an empty period apart from a missing import. */
+function BooksThrough({ r, empty }: { r: VatMonthResult; empty: boolean }) {
+  const b = r.booksThrough;
+  if (!b) return null;
+  const items: Array<[string, string | null]> = [
+    ['supplier invoices', b.purchases], ['sales', b.sales], ['Booking / Airbnb statements', b.otaSettlements],
+  ];
+  const behind = (d: string | null) => !d || d < r.periodEnd;
+  return (
+    <div className={`mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg px-3.5 py-2 text-xs ${empty ? 'border border-amber-200 bg-amber-50 text-amber-900' : 'text-gray-500'}`}>
+      {empty && <span className="font-medium">Nothing in the books for {czDate(r.periodStart)} – {czDate(r.periodEnd)} yet.</span>}
+      <span>Latest in the books:</span>
+      {items.map(([label, d]) => (
+        <span key={label} className="whitespace-nowrap">
+          {label} <b className={`font-semibold ${behind(d) ? (empty ? 'text-amber-900' : 'text-gray-700') : 'text-emerald-700'}`}>{d ? czDate(d) : '—'}</b>
+        </span>
+      ))}
+    </div>
   );
 }
 

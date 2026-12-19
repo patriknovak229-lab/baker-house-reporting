@@ -13,15 +13,16 @@ import { readAllStripePayments } from '@/utils/stripePaymentsStore';
 import { readAllAdditionalPayments } from '@/utils/additionalPaymentsStore';
 import { readAllBankTransactions } from '@/utils/bankTransactionsStore';
 import { isReportSettlement } from '@/types/settlementGroup';
-import type { VatMonthResult, VatOverview, VatSettings } from '@/types/vat';
+import type { VatBooksThrough, VatMonthResult, VatOverview, VatOverviewMonth, VatSettings } from '@/types/vat';
 import { readVatSettings } from '@/data-access/vatSettings';
 import { db } from '@/lib/db';
 import { bookingsMirror } from '@/lib/db/schema';
 import { toHal } from './money';
 import {
   type InReservation, type InRefund, type InRevenueInvoice, type InSettlement, type InStripePayment, type InSupplierInvoice,
-  type RevenueBuild, type VatEngineInput, buildRevenue, computeThreshold, computeVatMonth, overviewMonth, thresholdFlags,
+  type RevenueBuild, type VatEngineInput, buildRevenue, computeThreshold, computeVatMonth, overviewMonth, sumFigures, thresholdFlags,
 } from './engine';
+import { monthStart, nextMonth } from './czechCalendar';
 import { loadFxLookup } from './cnb';
 import { applyAcknowledgements } from './acknowledge';
 
@@ -44,7 +45,13 @@ export interface VatData {
   revenue: RevenueBuild;
   /** Warnings about the data sources themselves (e.g. booking data unavailable). */
   sourceWarnings: string[];
+  booksThrough: VatBooksThrough;
+  /** First month with a sale or a purchase in the books ('YYYY-MM'), null when there is none. */
+  firstMonth: string | null;
 }
+
+const latest = (dates: Array<string | null | undefined>, today: string): string | null =>
+  dates.reduce<string | null>((max, d) => (d && d <= today && (!max || d > max) ? d : max), null);
 
 async function loadReservations(warnings: string[]): Promise<Record<string, InReservation>> {
   try {
@@ -170,7 +177,16 @@ export async function loadVatData(): Promise<VatData> {
   const input: Omit<VatEngineInput, 'month' | 'today'> = {
     settings, settlements, revenueInvoices, stripePayments, refunds, reservations, supplierInvoices, fx,
   };
-  return { settings, input, revenue: buildRevenue(input), sourceWarnings };
+  const revenueBuild = buildRevenue(input);
+  const today = pragueToday();
+  const booksThrough: VatBooksThrough = {
+    purchases: latest(supplierInvoices.map((s) => s.date), today),
+    sales: latest(revenueBuild.items.map((i) => i.taxPoint), today),
+    otaSettlements: latest(settlements.filter((s) => s.source !== 'other').map((s) => s.periodEnd), today),
+  };
+  const firstDay = [...revenueBuild.items.map((i) => i.taxPoint), ...supplierInvoices.map((s) => s.date)]
+    .filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d)).sort()[0];
+  return { settings, input, revenue: revenueBuild, sourceWarnings, booksThrough, firstMonth: firstDay?.slice(0, 7) ?? null };
 }
 
 /** One month, ready for the UI / exports (threshold + data-source flags included). */
@@ -183,16 +199,46 @@ export function monthResult(data: VatData, month: string, today = pragueToday())
   const order = { error: 0, warning: 1, info: 2 } as const;
   r.flags = [...extra, ...r.flags].sort((a, b) => order[a.severity] - order[b.severity]);
   applyAcknowledgements(r.flags, data.settings.acknowledged);
+  r.booksThrough = data.booksThrough;
   r.generatedAt = new Date().toISOString();
   return r;
 }
 
+/**
+ * The year view plus totals over the whole history. Every figure is full VAT
+ * as a VAT payer — a what-if before the registration date, real after it.
+ */
 export function overview(data: VatData, year: number, today = pragueToday()): VatOverview {
-  const months = [];
-  for (let m = 1; m <= 12; m++) {
-    const month = `${year}-${String(m).padStart(2, '0')}`;
-    // Same computation as the month view (incl. threshold flags) so the counts always agree
-    months.push(overviewMonth(monthResult(data, month, today)));
+  const cache = new Map<string, VatOverviewMonth>();
+  const row = (month: string): VatOverviewMonth => {
+    let hit = cache.get(month);
+    if (!hit) {
+      // Same computation as the month view (incl. flags) so the counts always agree
+      const r = monthResult(data, month, today);
+      hit = overviewMonth(r, r.periodStart === monthStart(month) ? r : wholeMonth(data, month, today));
+      cache.set(month, hit);
+    }
+    return hit;
+  };
+
+  const months = Array.from({ length: 12 }, (_, i) => row(`${year}-${String(i + 1).padStart(2, '0')}`));
+  const current = today.slice(0, 7);
+  const first = data.firstMonth;
+  let history: VatOverview['history'] = null;
+  if (first && first <= current) {
+    const span: VatOverviewMonth[] = [];
+    for (let m = first; m <= current; m = nextMonth(m)) span.push(row(m));
+    history = { from: first, to: current, totals: sumFigures(span), real: sumFigures(span.map((x) => x.real)) };
   }
-  return { year, months, threshold: computeThreshold(data.revenue, year), payerFrom: data.settings.config.payerFrom };
+  const firstYear = Math.min(Number((first ?? current).slice(0, 4)), year);
+  const lastYear = Math.max(Number(current.slice(0, 4)), year);
+  const years = Array.from({ length: lastYear - firstYear + 1 }, (_, i) => firstYear + i);
+
+  return { year, months, yearTotals: sumFigures(months), yearReal: sumFigures(months.map((m) => m.real)), history, years, payerFrom: data.settings.config.payerFrom };
+}
+
+/** A month computed over every calendar day as a VAT payer (ignores a mid-month registration date). */
+function wholeMonth(data: VatData, month: string, today: string) {
+  const settings = { ...data.settings, config: { ...data.settings.config, payerFrom: null } };
+  return computeVatMonth({ ...data.input, settings, month, today }, data.revenue);
 }

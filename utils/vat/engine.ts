@@ -21,7 +21,7 @@
 import type {
   A2Kind, VatA2Row, VatDapRow, VatDecision, VatExcludedDoc, VatFlag, VatFlagItem, VatKhC,
   VatMonthResult, VatPurchaseDoc, VatRateTotals, VatRevenueLine, VatSettings, VatThreshold,
-  VatOverviewMonth, RevenueSource, ExcludedReason,
+  VatOverviewMonth, VatFigures, RevenueSource, ExcludedReason,
 } from '@/types/vat';
 import { type Hal, fxToHal, roundDiv, splitGross, toWholeCzk, vatOnBase, formatHal } from './money';
 import { classifySupplier, normalizeTaxId } from './classify';
@@ -956,10 +956,29 @@ export function thresholdFlags(t: VatThreshold, payerFrom: string | null, regist
   return flags;
 }
 
-export function overviewMonth(r: VatMonthResult): VatOverviewMonth {
+export const ZERO_FIGURES: VatFigures = { grossRevenueHal: 0, outputVatHal: 0, deductionHal: 0, payableHal: 0 };
+
+function figures(r: VatMonthResult): VatFigures {
+  return { grossRevenueHal: r.totals.grossRevenueHal, outputVatHal: r.totals.outputVatHal, deductionHal: r.totals.deductionHal, payableHal: r.totals.payableHal };
+}
+
+export function sumFigures(list: VatFigures[]): VatFigures {
+  return list.reduce((t, f) => ({
+    grossRevenueHal: t.grossRevenueHal + f.grossRevenueHal, outputVatHal: t.outputVatHal + f.outputVatHal,
+    deductionHal: t.deductionHal + f.deductionHal, payableHal: t.payableHal + f.payableHal,
+  }), ZERO_FIGURES);
+}
+
+/**
+ * One overview row. `r` is the month as filed (the return's period); `whole`
+ * is the same month computed over every day as a VAT payer. They differ only
+ * in a partial first period, where the overview still wants the full month.
+ */
+export function overviewMonth(r: VatMonthResult, whole: VatMonthResult = r): VatOverviewMonth {
   return {
-    month: r.month, mode: r.mode, grossRevenueHal: r.totals.grossRevenueHal, outputVatHal: r.totals.outputVatHal,
-    deductionHal: r.totals.deductionHal, payableHal: r.totals.payableHal,
+    month: r.month, mode: r.mode, ...figures(whole),
+    partialFrom: r.periodStart !== monthStart(r.month) ? r.periodStart : null,
+    real: r.mode === 'live' ? figures(r) : ZERO_FIGURES,
     errors: r.flags.filter((f) => f.severity === 'error' && !f.acknowledged).length,
     warnings: r.flags.filter((f) => f.severity === 'warning' && !f.acknowledged).length,
     deadline: r.deadline,

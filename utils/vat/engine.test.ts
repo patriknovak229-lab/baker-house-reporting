@@ -5,7 +5,7 @@
  */
 import { describe, it, expect } from 'vitest';
 import {
-  buildRevenue, computeThreshold, computeVatMonth, thresholdFlags,
+  buildRevenue, computeThreshold, computeVatMonth, overviewMonth, sumFigures, thresholdFlags,
   type FxLookup, type InSupplierInvoice, type VatEngineInput,
 } from './engine';
 import { DEFAULT_VAT_CONFIG } from './config';
@@ -236,3 +236,35 @@ describe('vat/engine — registration threshold', () => {
     expect(thresholdFlags(t, '2026-07-20')).toEqual([]);
   });
 });
+
+describe('overview month — registration mid-month', () => {
+  // Payer from 15 Feb: the return covers 15.–28. 2.; the overview wants the whole month as full VAT.
+  const mid = settings({ config: { ...DEFAULT_VAT_CONFIG, identifiedFrom: '2026-06-01', payerFrom: '2027-02-15' } });
+  const whole = settings({ config: { ...DEFAULT_VAT_CONFIG, identifiedFrom: '2026-06-01', payerFrom: null } });
+  const r = computeVatMonth(input({ settings: mid }));
+  const w = computeVatMonth(input({ settings: whole }));
+  const row = overviewMonth(r, w);
+
+  it('shows the whole month, and the return period as the real part', () => {
+    expect(r.periodStart).toBe('2027-02-15');
+    expect(row.partialFrom).toBe('2027-02-15');
+    expect(row.grossRevenueHal).toBe(w.totals.grossRevenueHal);
+    expect(row.payableHal).toBe(w.totals.payableHal);
+    expect(row.real.grossRevenueHal).toBe(r.totals.grossRevenueHal);
+    expect(row.real.grossRevenueHal).toBeLessThan(row.grossRevenueHal);
+  });
+
+  it('has no real part before the registration date', () => {
+    const before = computeVatMonth(input({ month: '2027-01', settings: mid }));
+    const o = overviewMonth(before);
+    expect(o.partialFrom).toBeNull();
+    expect(o.real).toEqual({ grossRevenueHal: 0, outputVatHal: 0, deductionHal: 0, payableHal: 0 });
+  });
+
+  it('sums figures', () => {
+    const t = sumFigures([row, row.real]);
+    expect(t.outputVatHal).toBe(row.outputVatHal + row.real.outputVatHal);
+    expect(t.payableHal).toBe(t.outputVatHal - t.deductionHal);
+  });
+});
+

@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { requireAccess } from '@/utils/authGuard';
 import { loadVatData, overview } from '@/utils/vat/loadInputs';
 
-// GET /api/vat/overview?year=YYYY — per-month VAT summary + the registration-threshold tracker.
+// GET /api/vat/overview?year=YYYY — full-VAT figures per month, year totals and totals over the whole history.
 export async function GET(req: NextRequest) {
   const guard = await requireAccess('accounting', 'view');
   if ('error' in guard) return guard.error;

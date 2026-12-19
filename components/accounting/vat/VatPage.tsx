@@ -45,6 +45,8 @@ export default function VatPage() {
 
   const today = useMemo(() => pragueTodayIso(), []);
   const [month, setMonth] = useState(() => lastClosedMonth(today));
+  // The year overview follows the month, but can be switched on its own.
+  const [overviewYear, setOverviewYear] = useState(() => Number(lastClosedMonth(today).slice(0, 4)));
   const [result, setResult] = useState<VatMonthResult | null>(null);
   const [settings, setSettings] = useState<VatSettings | null>(null);
   const [overview, setOverview] = useState<VatOverview | null>(null);
@@ -54,22 +56,15 @@ export default function VatPage() {
   const [otaEditor, setOtaEditor] = useState<VatA2Row | null>(null);
   const [filingEditor, setFilingEditor] = useState<string | null>(null);
   const [activeSection, setActiveSection] = useState<string>(SECTIONS[0].id);
-  const year = Number(month.slice(0, 4));
-
-  const load = useCallback(async () => {
+  const loadMonth = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const [mRes, oRes] = await Promise.all([
-        fetch(`/api/vat/month?month=${month}`, { cache: 'no-store' }),
-        fetch(`/api/vat/overview?year=${month.slice(0, 4)}`, { cache: 'no-store' }),
-      ]);
+      const mRes = await fetch(`/api/vat/month?month=${month}`, { cache: 'no-store' });
       const mJson = await mRes.json();
       if (!mRes.ok) throw new Error(mJson.error ?? `HTTP ${mRes.status}`);
       setResult(mJson.result as VatMonthResult);
       setSettings(mJson.settings as VatSettings);
-      const oJson = await oRes.json();
-      if (oRes.ok) setOverview(oJson as VatOverview);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed to load VAT data');
     } finally {
@@ -77,7 +72,18 @@ export default function VatPage() {
     }
   }, [month]);
 
-  useEffect(() => { load(); }, [load]);
+  const loadOverview = useCallback(async () => {
+    try {
+      const oRes = await fetch(`/api/vat/overview?year=${overviewYear}`, { cache: 'no-store' });
+      if (oRes.ok) setOverview(await oRes.json() as VatOverview);
+    } catch {
+      // The overview is secondary — the month view reports load errors.
+    }
+  }, [overviewYear]);
+
+  useEffect(() => { loadMonth(); }, [loadMonth]);
+  useEffect(() => { loadOverview(); }, [loadOverview]);
+  const load = useCallback(() => Promise.all([loadMonth(), loadOverview()]), [loadMonth, loadOverview]);
 
   // Scroll spy for the sticky section bar (five rect reads per scroll event — cheap enough to run directly).
   useEffect(() => {
@@ -112,6 +118,7 @@ export default function VatPage() {
 
   const openMonth = useCallback((m: string) => {
     setMonth(m);
+    setOverviewYear(Number(m.slice(0, 4)));
   }, []);
 
   const jump = (id: string) => document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -152,9 +159,9 @@ export default function VatPage() {
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-gray-200 bg-white px-2 py-1.5 shadow-xs">
           <div className="flex items-center gap-2 flex-wrap">
             <div className="flex items-center rounded-lg border border-gray-200">
-              <button onClick={() => setMonth(prevMonth(month))} className="px-2.5 py-1 text-gray-500 hover:text-gray-800" aria-label="Previous month">‹</button>
+              <button onClick={() => openMonth(prevMonth(month))} className="px-2.5 py-1 text-gray-500 hover:text-gray-800" aria-label="Previous month">‹</button>
               <span className="px-2 text-sm font-semibold text-gray-800 min-w-[9rem] text-center">{monthLabel(month)}</span>
-              <button onClick={() => setMonth(nextMonth(month))} className="px-2.5 py-1 text-gray-500 hover:text-gray-800" aria-label="Next month">›</button>
+              <button onClick={() => openMonth(nextMonth(month))} className="px-2.5 py-1 text-gray-500 hover:text-gray-800" aria-label="Next month">›</button>
             </div>
             {regime && regime.regime !== 'none' && (
               <span className={`px-2.5 py-1 rounded-full text-xs font-semibold ${REGIME_META[regime.regime].pill}`}>
@@ -204,9 +211,10 @@ export default function VatPage() {
             <VatSummaryCards r={r} />
           </section>
 
-          <VatYearOverview id="vat-year" step={2} year={year} overview={overview?.year === year ? overview : null}
+          <VatYearOverview id="vat-year" step={2} year={overviewYear} years={overview?.years ?? [overviewYear]}
+            overview={overview?.year === overviewYear ? overview : null}
             config={settings.config} filings={settings.filings} today={today} selectedMonth={month}
-            canEdit={canEdit} onSelect={openMonth} onEditFiling={setFilingEditor} />
+            canEdit={canEdit} onSelect={openMonth} onYear={setOverviewYear} onEditFiling={setFilingEditor} />
 
           <VatChecks id="vat-checks" step={3} flags={r.flags} canEdit={canEdit} onDecide={onDecide} onAcknowledge={onAcknowledge} />
 

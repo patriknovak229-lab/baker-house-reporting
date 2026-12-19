@@ -52,6 +52,7 @@ export const STATE_META: Record<FilingState, { label: string; icon: string; badg
   overdue: { label: 'Overdue', icon: '!', badge: 'bg-red-500 text-white', chip: 'bg-red-50 border-red-200 text-red-700', text: 'text-red-700' },
   open: { label: 'Open', icon: '○', badge: 'bg-gray-200 text-gray-500', chip: 'bg-gray-50 border-gray-200 text-gray-400', text: 'text-gray-500' },
   in_progress: { label: 'Month running', icon: '…', badge: 'bg-white border border-dashed border-gray-300 text-gray-400', chip: 'bg-white border-dashed border-gray-300 text-gray-400', text: 'text-gray-400' },
+  upcoming: { label: 'Not started', icon: '·', badge: 'bg-white border border-gray-200 text-gray-300', chip: 'bg-white border-gray-100 text-gray-300', text: 'text-gray-400' },
   none: { label: 'Nothing due', icon: '–', badge: 'bg-gray-100 text-gray-300', chip: 'bg-white border-gray-100 text-gray-300', text: 'text-gray-400' },
 };
 

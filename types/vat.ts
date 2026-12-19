@@ -308,16 +308,36 @@ export interface VatMonthResult {
   khC: VatKhC;
   totals: VatTotals;
   flags: VatFlag[];
+  /** Latest date recorded in each source (Prague dates, never in the future) — explains an empty period. */
+  booksThrough?: VatBooksThrough;
   generatedAt: string;
 }
 
-export interface VatOverviewMonth {
-  month: string;
-  mode: VatMode;
+export interface VatBooksThrough {
+  /** Latest supplier-invoice tax date (DUZP, else the invoice date). */
+  purchases: string | null;
+  /** Latest tax point of a sale (Stripe payment, invoice, OTA settlement). */
+  sales: string | null;
+  /** End of the latest imported Booking.com / Airbnb settlement report. */
+  otaSettlements: string | null;
+}
+
+/** The four full-VAT figures (VAT-payer basis) the overview sums up. */
+export interface VatFigures {
   grossRevenueHal: Hal;
   outputVatHal: Hal;
   deductionHal: Hal;
+  /** Output − deductions; negative = excess deduction. */
   payableHal: Hal;
+}
+
+export interface VatOverviewMonth extends VatFigures {
+  month: string;
+  mode: VatMode;
+  /** Set when the VAT return covers only part of the month (from this date); the figures are the whole month. */
+  partialFrom: string | null;
+  /** The part of the month taxed for real as a VAT payer (all zero before registration). */
+  real: VatFigures;
   errors: number;
   warnings: number;
   deadline: string;
@@ -342,7 +362,14 @@ export interface VatThreshold {
 
 export interface VatOverview {
   year: number;
+  /** Full-VAT figures per calendar month (a what-if before the registration date). */
   months: VatOverviewMonth[];
-  threshold: VatThreshold;
+  yearTotals: VatFigures;
+  /** Part of the year taxed for real as a VAT payer. */
+  yearReal: VatFigures;
+  /** Every month from the first one with data up to the current month. */
+  history: { from: string; to: string; totals: VatFigures; real: VatFigures } | null;
+  /** Years the overview can show (first year with data … current year). */
+  years: number[];
   payerFrom: string | null;
 }

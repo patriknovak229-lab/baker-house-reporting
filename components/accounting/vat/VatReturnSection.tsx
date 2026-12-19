@@ -143,7 +143,7 @@ function FilingRecord({ regime, filing, state }: { regime: MonthRegime; filing: 
   return (
     <div className={`flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border px-3.5 py-2.5 text-sm ${state.state === 'overdue' ? 'border-red-200 bg-red-50' : 'border-gray-200 bg-white'}`}>
       <span className={`w-5 h-5 rounded-full flex items-center justify-center text-[11px] font-bold ${s.badge}`}>{s.icon}</span>
-      <span className={`font-medium ${s.text}`}>{state.state === 'in_progress' ? 'Month still running' : 'Not filed yet'}</span>
+      <span className={`font-medium ${s.text}`}>{state.state === 'in_progress' ? 'Month still running' : state.state === 'upcoming' ? 'Month not started' : 'Not filed yet'}</span>
       {filing?.note && <span className="text-xs text-gray-600">{filing.note}</span>}
     </div>
   );

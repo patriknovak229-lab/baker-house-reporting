@@ -58,6 +58,7 @@ export type FilingState =
   | 'overdue'      // not filed and the deadline passed
   | 'open'         // period over, not filed yet
   | 'in_progress'  // the month hasn't ended
+  | 'upcoming'     // the month hasn't started
   | 'none';        // no VAT obligation in this month
 
 export interface MonthFilingState {
@@ -78,6 +79,7 @@ export function filingState(
   const base = { deadline, daysLeft };
   if (filing?.status === 'not_required') return { state: 'closed', ...base };
   if (!regime.dpExpected) return { state: 'none', ...base };
+  if (today < monthStart(month)) return { state: 'upcoming', ...base };
   if (filing?.status === 'filed') {
     if ((filing.taxCzk ?? 0) > 0 && !filing.paidOn) return { state: 'unpaid', ...base };
     if (regime.khRequired && !filing.khSubmission) return { state: 'kh_missing', ...base };
