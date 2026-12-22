@@ -21,7 +21,7 @@
  *    within it, so blackouts older than the fetch window are still preserved.
  */
 import type { BatchItem } from 'drizzle-orm/batch';
-import { and, eq, gte, lte, notInArray, sql } from 'drizzle-orm';
+import { and, eq, gte, inArray, lte, notInArray, sql } from 'drizzle-orm';
 import { db } from '@/lib/db';
 import { bookingsMirror } from '@/lib/db/schema';
 import type { BookingsMirrorInsert, BookingsMirrorRow, BookingsMirrorSource } from '@/lib/db/schema/bookingsMirror';
@@ -171,6 +171,30 @@ export async function replaceBookingsMirrorOverridesPg(
   const statements: BatchItem<'pg'>[] = [prune, ...chunk(deduped).map(upsertStatement)];
   await db.batch(statements as [BatchItem<'pg'>, ...BatchItem<'pg'>[]]);
   return deduped.length;
+}
+
+/**
+ * The mirrored Beds24 bookings with these reservation numbers ("BH-…") — the
+ * light read for a screen that follows a handful of bookings (the Corporate
+ * tab), instead of a full Beds24 sync. Numbers not in the mirror are absent.
+ * Leaves out `raw` and the guest/money columns nobody here needs.
+ */
+export async function getMirroredBookingsPg(reservationNumbers: string[]) {
+  if (reservationNumbers.length === 0) return [];
+  return db
+    .select({
+      reservationNumber: bookingsMirror.reservationNumber,
+      room: bookingsMirror.room,
+      checkInDate: bookingsMirror.checkInDate,
+      checkOutDate: bookingsMirror.checkOutDate,
+      numberOfNights: bookingsMirror.numberOfNights,
+      price: bookingsMirror.price,
+      isCancelled: bookingsMirror.isCancelled,
+      syncedAt: bookingsMirror.syncedAt,
+      modifiedAt: bookingsMirror.modifiedAt,
+    })
+    .from(bookingsMirror)
+    .where(and(eq(bookingsMirror.source, 'beds24-booking'), inArray(bookingsMirror.reservationNumber, reservationNumbers)));
 }
 
 /** Every mirrored row. Ordered by check-in for stable, human-readable output. */

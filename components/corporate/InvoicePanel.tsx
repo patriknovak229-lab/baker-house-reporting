@@ -1,9 +1,14 @@
 'use client';
 /**
- * Invoices for one agreement — opened from the "Invoice" pill in the
- * agreement header (shown once the billing details are complete).
+ * Invoices & payments for one agreement — always shown under the stays once
+ * the client can be invoiced (or has invoices); the "Invoices" pill in the
+ * header jumps here.
  *
- * Top: every invoice of the agreement with its state and actions (preview,
+ * Top: where the client stands — booked in Beds24, invoiced, paid,
+ * outstanding / overdue, not invoiced yet (utils/corporateBilling.ts) — and
+ * anything that needs a hand: a stay whose invoiced total no longer matches
+ * Beds24, a scheduled invoice with nothing left to bill.
+ * Then every invoice of the agreement with its state and actions (preview,
  * PDF, Drive, send / resend, mark paid, void; reschedule or cancel while
  * scheduled). Issued PDFs are filed to Drive on issue/send; ones the cron
  * issued are filed when this panel or the Corporate tab next loads.
@@ -18,7 +23,7 @@
  * Amounts in the forms are previews from the server (live Beds24 bookings
  * when readable). A scheduled invoice's amount is only fixed when it's issued.
  */
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { forwardRef, useCallback, useEffect, useMemo, useState } from 'react';
 import {
   DUE_RULE_PRESETS,
   ISSUE_TIMING_PRESETS,
@@ -38,6 +43,7 @@ import {
 } from '@/utils/corporateInvoice';
 import { addDays } from '@/utils/corporateSchedule';
 import { countsTowardsAgreement, formatStayDate, type AgreementDetail } from '@/utils/corporateShared';
+import type { AgreementBilling } from '@/utils/corporateBilling';
 import { pragueToday } from '@/utils/periodUtils';
 import { InvoiceStatusBadge, smallInputCls, inputCls, Field } from './ui';
 import {
@@ -46,40 +52,38 @@ import {
   fileMissingInvoicesToDrive,
   invoiceAction,
   invoiceDate,
-  listInvoices,
   openInvoiceHtml,
   type InvoiceAction,
 } from './invoiceApi';
 
 interface Props {
   agreement: AgreementDetail;
+  /** May act on invoices (send, mark paid, void…). */
   canEdit: boolean;
-  onClose: () => void;
+  /** May make new ones — the billing details are complete. */
+  canCreate: boolean;
+  /** The agreement's invoices, loaded by the agreement panel; null while loading. */
+  invoices: CorporateInvoice[] | null;
+  loadError: string | null;
+  /** Re-read the invoices (after any action here). */
+  onReload: () => Promise<void>;
+  /** Roll-up of stays × invoices; null until the invoices are in. */
+  billing: AgreementBilling | null;
   /** Open straight on a form — e.g. "Schedule the missing invoice" after Add reservation. */
   initialForm?: Form;
 }
 
 type Form = 'none' | 'monthly' | 'adhoc';
 
-export default function InvoicePanel({ agreement, canEdit, onClose, initialForm = 'none' }: Props) {
-  const [invoices, setInvoices] = useState<CorporateInvoice[] | null>(null);
-  const [form, setForm] = useState<Form>(canEdit ? initialForm : 'none');
+const InvoicePanel = forwardRef<HTMLDivElement, Props>(function InvoicePanel(
+  { agreement, canEdit, canCreate, invoices, loadError, onReload: reload, billing, initialForm = 'none' },
+  ref,
+) {
+  const [form, setForm] = useState<Form>(canCreate ? initialForm : 'none');
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const today = pragueToday();
-
-  const reload = useCallback(async () => {
-    try {
-      setInvoices(await listInvoices(agreement.id));
-    } catch (e) {
-      setError((e as Error).message);
-    }
-  }, [agreement.id]);
-
-  useEffect(() => {
-    void reload();
-  }, [reload]);
 
   // An issued invoice without its PDF in Drive (issued by the cron) → file it
   // now and show the links. Shares the Corporate tab's one catch-up run.
@@ -127,16 +131,19 @@ export default function InvoicePanel({ agreement, canEdit, onClose, initialForm 
   }
 
   const sorted = invoices ?? [];
+  const emptyScheduled = new Set(billing?.emptyScheduled ?? []);
 
   return (
-    <div className="mx-4 sm:mx-6 mb-4 rounded-lg border border-emerald-200 bg-emerald-50/30">
+    <div ref={ref} className="mx-4 sm:mx-6 my-4 rounded-lg border border-emerald-200 bg-emerald-50/30 scroll-mt-4">
       <div className="px-4 py-3 border-b border-emerald-100 flex flex-wrap items-center gap-2">
-        <h3 className="text-sm font-semibold text-gray-900">Invoices</h3>
-        <span className="text-xs text-gray-500">
-          to {agreement.billingEmail} · payment by bank transfer
-        </span>
+        <h3 className="text-sm font-semibold text-gray-900">Invoices &amp; payments</h3>
+        {agreement.billingEmail && (
+          <span className="text-xs text-gray-500">
+            to {agreement.billingEmail} · payment by bank transfer
+          </span>
+        )}
         <span className="flex-1" />
-        {canEdit && (
+        {canCreate && (
           <>
             <button
               onClick={() => setForm(form === 'monthly' ? 'none' : 'monthly')}
@@ -156,13 +163,13 @@ export default function InvoicePanel({ agreement, canEdit, onClose, initialForm 
             </button>
           </>
         )}
-        <button onClick={onClose} className="px-2 text-gray-400 hover:text-gray-600 text-sm" title="Close invoices">
-          ✕
-        </button>
       </div>
 
-      {(error || notice) && (
+      {billing && sorted.length > 0 && <BillingSummary agreement={agreement} billing={billing} />}
+
+      {(error || notice || loadError) && (
         <div className="px-4 pt-3 space-y-2">
+          {loadError && <div className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">Invoices could not be loaded: {loadError}</div>}
           {error && <div className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">{error}</div>}
           {notice && <div className="rounded-md border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-800">{notice}</div>}
         </div>
@@ -171,9 +178,11 @@ export default function InvoicePanel({ agreement, canEdit, onClose, initialForm 
       {/* ── Existing invoices ── */}
       <div className="px-4 py-3">
         {invoices === null ? (
-          error ? null : <p className="text-sm text-gray-400">Loading invoices…</p>
+          loadError ? null : <p className="text-sm text-gray-400">Loading invoices…</p>
         ) : sorted.length === 0 ? (
-          <p className="text-sm text-gray-500">No invoices yet. Schedule monthly invoices, or make a single one for any range of nights.</p>
+          <p className="text-sm text-gray-500">
+            No invoices yet.{canCreate ? ' Schedule monthly invoices, or make a single one for any range of nights.' : ''}
+          </p>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-sm">
@@ -190,7 +199,16 @@ export default function InvoicePanel({ agreement, canEdit, onClose, initialForm 
               </thead>
               <tbody className="divide-y divide-emerald-100">
                 {sorted.map((inv) => (
-                  <InvoiceRow key={inv.id} inv={inv} today={today} canEdit={canEdit} busy={busy} onAct={act} onRun={run} />
+                  <InvoiceRow
+                    key={inv.id}
+                    inv={inv}
+                    today={today}
+                    canEdit={canEdit}
+                    busy={busy}
+                    onAct={act}
+                    onRun={run}
+                    nothingToBill={emptyScheduled.has(inv.id)}
+                  />
                 ))}
               </tbody>
             </table>
@@ -198,7 +216,7 @@ export default function InvoicePanel({ agreement, canEdit, onClose, initialForm 
         )}
       </div>
 
-      {canEdit && form === 'monthly' && invoices && (
+      {canCreate && form === 'monthly' && invoices && (
         <MonthlyForm
           agreement={agreement}
           existing={invoices}
@@ -210,7 +228,7 @@ export default function InvoicePanel({ agreement, canEdit, onClose, initialForm 
           }}
         />
       )}
-      {canEdit && form === 'adhoc' && invoices && (
+      {canCreate && form === 'adhoc' && invoices && (
         <AdhocForm
           agreement={agreement}
           existing={invoices}
@@ -222,6 +240,66 @@ export default function InvoicePanel({ agreement, canEdit, onClose, initialForm 
           }}
         />
       )}
+    </div>
+  );
+});
+
+export default InvoicePanel;
+
+// ─── Where the client stands ─────────────────────────────────────────────────
+
+function Tile({ label, value, sub, tone = 'default', title }: { label: string; value: string; sub?: string; tone?: 'default' | 'good' | 'warn' | 'bad'; title?: string }) {
+  const color = { default: 'text-gray-900', good: 'text-green-700', warn: 'text-amber-700', bad: 'text-red-600' }[tone];
+  return (
+    <div title={title} className="min-w-[110px]">
+      <div className="text-[10px] uppercase tracking-wide text-gray-500">{label}</div>
+      <div className={`text-sm font-semibold tabular-nums ${color}`}>{value}</div>
+      {sub && <div className="text-[10px] text-gray-500">{sub}</div>}
+    </div>
+  );
+}
+
+const count = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
+
+function BillingSummary({ agreement, billing: b }: { agreement: AgreementDetail; billing: AgreementBilling }) {
+  const staysById = new Map(agreement.stays.map((s) => [s.id, s]));
+  return (
+    <div className="px-4 pt-3 space-y-2">
+      <div className="flex flex-wrap gap-x-6 gap-y-2 rounded-md border border-emerald-100 bg-white px-3 py-2">
+        <Tile label="Booked in Beds24" value={czkExact(b.bookedCzk)} title="Live Beds24 price of the booked stays" />
+        <Tile label="Invoiced" value={czkExact(b.invoicedCzk)} sub={count(b.invoicedCount, 'invoice')} />
+        <Tile label="Paid" value={czkExact(b.paidCzk)} sub={count(b.paidCount, 'invoice')} tone={b.paidCount > 0 ? 'good' : 'default'} />
+        <Tile
+          label="Outstanding"
+          value={czkExact(b.outstandingCzk)}
+          sub={b.overdueCount > 0 ? `${czkExact(b.overdueCzk)} overdue` : b.outstandingCount > 0 ? `${count(b.outstandingCount, 'invoice')}, not due yet` : 'nothing open'}
+          tone={b.overdueCount > 0 ? 'bad' : b.outstandingCount > 0 ? 'warn' : 'default'}
+        />
+        <Tile
+          label="Not invoiced yet"
+          value={czkExact(b.notInvoicedCzk)}
+          sub={b.scheduledCount > 0 ? `${count(b.scheduledCount, 'invoice')} scheduled` : undefined}
+          title="Booked in Beds24 minus everything invoiced so far — scheduled invoices bill their part when they are issued"
+        />
+      </div>
+      {b.mismatched.map((id) => {
+        const stay = staysById.get(id);
+        const sb = b.byStay[id];
+        if (!stay || sb.gapCzk === null) return null;
+        const label = `Stay ${stay.seq}${stay.reservationNumber ? ` (${stay.reservationNumber})` : ''}`;
+        const booked = stay.status === 'created' ? (stay.priceCzk ?? 0) : 0;
+        return (
+          <div key={id} className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+            <span className="font-semibold">{label}:</span>{' '}
+            {stay.status === 'cancelled'
+              ? `cancelled, but ${czkExact(sb.invoicedCzk)} of it is on issued invoices.`
+              : `every night is invoiced, ${czkExact(sb.invoicedCzk)} against ${czkExact(booked)} booked in Beds24 — ${
+                  sb.gapCzk > 0 ? `${czkExact(sb.gapCzk)} is on no invoice` : `${czkExact(-sb.gapCzk)} more invoiced than booked`
+                }.`}{' '}
+            Issued invoices keep their amounts; the booking changed after some of its nights were billed.
+          </div>
+        );
+      })}
     </div>
   );
 }
@@ -239,11 +317,14 @@ function InvoiceRow({
   busy,
   onAct,
   onRun,
+  nothingToBill = false,
 }: {
   inv: CorporateInvoice;
   today: string;
   canEdit: boolean;
   busy: string | null;
+  /** Scheduled, but no booked or planned night is left in its period. */
+  nothingToBill?: boolean;
   onAct: (inv: CorporateInvoice, action: InvoiceAction, extra?: Record<string, unknown>, confirmText?: string) => Promise<void>;
   onRun: (key: string, fn: () => Promise<void>) => Promise<void>;
 }) {
@@ -302,6 +383,11 @@ function InvoiceRow({
             </span>
           )}
           {inv.error && <span className="text-[10px] text-amber-700 max-w-[240px] whitespace-normal">{inv.error}</span>}
+          {nothingToBill && (
+            <span className="text-[10px] font-medium text-amber-700 max-w-[240px] whitespace-normal">
+              No booked night left in this period — the morning run will hold it. Cancel it if nothing more is coming.
+            </span>
+          )}
         </div>
       </td>
       <td className="py-2 text-right whitespace-nowrap">

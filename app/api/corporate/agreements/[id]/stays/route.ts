@@ -31,7 +31,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { requireAccess } from '@/utils/authGuard';
 import { parseAddedStay } from '@/utils/corporateInput';
 import { hasSchedule } from '@/utils/corporateShared';
-import { getAgreementDetail, insertStay, isUniqueViolation, materialisedToStayRows } from '@/data-access/corporate';
+import { getAgreementDetail, getAgreementDetailLive, insertStay, isUniqueViolation, materialisedToStayRows } from '@/data-access/corporate';
 
 type Ctx = { params: Promise<{ id: string }> };
 
@@ -78,6 +78,6 @@ export async function POST(req: NextRequest, ctx: Ctx) {
     return NextResponse.json({ error: err instanceof Error ? err.message : 'Failed to save the reservation' }, { status: 500 });
   }
 
-  const fresh = await getAgreementDetail(id);
+  const fresh = await getAgreementDetailLive(id);
   return NextResponse.json({ agreement: fresh, stayId: row.id });
 }

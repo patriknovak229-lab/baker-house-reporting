@@ -154,6 +154,26 @@ Every create run and every cancel posts one Telegram summary to the ops group.
 After a create/cancel the UI fires `GET /api/bookings?fullSync=true` so
 Transactions shows the change without waiting out the sync guard.
 
+### 4b. Stays follow their Beds24 booking (`utils/corporateLiveStays.ts`)
+
+A stay row stores the booking **as the app created it** (dates, nights, room
+type, agreed price). Once it exists, changes happen in Beds24 — shortening,
+extending, re-pricing, moving it to another apartment, cancelling there. Every
+agreement the API hands the client (list, detail, and the responses of PATCH /
+Add reservation / create-bookings) is overlaid with the **bookings mirror**
+(`bookings_mirror`, refreshed on every Beds24 sync — one indexed read, no Beds24
+call): a created stay shows Beds24's dates, nights, price and room type, the
+unit (K.202), and `stay.beds24.agreed` keeps what was created. The row says
+*"dates and price changed in Beds24"*, with *agreed …* / *was …* lines under the
+cells; a booking cancelled straight in Beds24 reads as **Cancelled** (off the
+totals, no Cancel / cleaning actions). The roll-up (nights, value, average,
+commission) and the list follow. Nothing is written — the stored row stays the
+agreed terms, and server logic (invoices, Beds24 writes) is unchanged: invoices
+already bill Beds24's dates and price (§6). Mirror unreadable → the stays show
+as created. Mid-stay cleanings outside the new dates read *"3 of 10 mid-stay
+cleanings in the stay"*; the cleaning app never gets those (the publisher only
+sends dates inside the live booking), and *Edit cleanings* flags them for removal.
+
 ## 5. Storage
 
 `corporate_agreements` + `corporate_stays` (`lib/db/schema/corporate.ts`,
@@ -163,10 +183,24 @@ Money is `numeric` (string in Drizzle; converted in `data-access/corporate.ts`).
 
 ## 6. Invoices
 
-**Invoice** pill in the agreement header — it appears once the billing details
-are complete (company, address, IČO or DIČ, a valid invoice email; the Billing
-block says what's missing otherwise). It opens the Invoices panel:
-`components/corporate/InvoicePanel.tsx`.
+**Invoices & payments** sits under the stays table — always shown once the
+billing details are complete (company, address, IČO or DIČ, a valid invoice
+email; the Billing block says what's missing otherwise), or as soon as the
+client has invoices. The **Invoices** pill in the header jumps there and shows
+*N open* / *N overdue*. `components/corporate/InvoicePanel.tsx`.
+
+- **Where the client stands** (`utils/corporateBilling.ts`, tested): booked in
+  Beds24 (live price of the created stays) · invoiced · paid · outstanding (and
+  overdue) · not invoiced yet (booked − invoiced; scheduled invoices bill part of
+  it when issued).
+- **Per stay**, under its price: *invoiced X · paid Y*, from the invoice lines.
+- **Flags**: a stay whose every night is on an issued invoice but whose total
+  differs from Beds24 (*"3 282 Kč is on no invoice"* — the booking changed
+  after a month was invoiced; issued lines are frozen), and a scheduled invoice
+  with no booked or planned night left in its period (the cron would hold it —
+  cancel it). Neither is fixed automatically.
+- The invoice list: number, period, amount, issue/due, status with sent / paid
+  date (bank match or by hand) and days overdue, plus the actions below.
 
 | Kind | What it bills | How it goes out |
 |---|---|---|
@@ -298,6 +332,8 @@ the booking's own Beds24 **`commission`** field.
   the overlap rule blocks a second invoice over an issued range. Needs a
   supplementary-invoice rule (e.g. bill only nights not on any non-void
   invoice's frozen lines).
+- Billing a difference after a booking changes under issued invoices (shortened
+  or re-priced stay): §6 flags it; a supplementary invoice / credit note is not built.
 - A Corporate filter chip in Transactions (badge only for now).
 - Availability hints in the agreement DETAIL for failed stays (the preview has
   them; the detail would need to load `/api/bookings`).

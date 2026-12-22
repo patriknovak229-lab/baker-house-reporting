@@ -37,7 +37,7 @@ export async function GET() {
   const guard = await requireAccess('corporate', 'view');
   if ('error' in guard) return guard.error;
   try {
-    const agreements = await listAgreements();
+    const agreements = await listAgreements({ live: true });
     return NextResponse.json({ agreements });
   } catch (err) {
     console.error('[corporate] list failed:', err);

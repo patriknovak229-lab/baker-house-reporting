@@ -33,7 +33,7 @@ import {
 } from '@/utils/corporateBooking';
 import { describeNights } from '@/utils/corporateSchedule';
 import { formatCzk, formatStayDate, formatStayRange, hasSchedule, type CorporateStay } from '@/utils/corporateShared';
-import { getAgreementDetail, recordStayOutcomes, updateAgreement } from '@/data-access/corporate';
+import { getAgreementDetail, getAgreementDetailLive, recordStayOutcomes, updateAgreement } from '@/data-access/corporate';
 import type { CorporateStayInsert } from '@/lib/db/schema/corporate';
 
 export const maxDuration = 60;
@@ -186,7 +186,7 @@ export async function POST(req: NextRequest, ctx: Ctx) {
   ].filter(Boolean);
   await sendTelegram(lines.join('\n')).catch(() => {});
 
-  const fresh = await getAgreementDetail(id);
+  const fresh = await getAgreementDetailLive(id);
   return NextResponse.json({
     created: created.length,
     failed: failed.length,

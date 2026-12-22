@@ -7,12 +7,15 @@
  * pattern on the same terms. Body: every stay with its Beds24
  * status, and the per-stay actions — fill in the guest (pushed to Beds24 once
  * the booking exists), re-price or change the room while still planned, skip,
- * create, retry a failure, cancel a created booking.
+ * create, retry a failure, cancel a created booking. A created stay shows its
+ * LIVE Beds24 booking (the API overlays it — utils/corporateLiveStays.ts), with
+ * what was agreed underneath when Beds24 changed it, and what of it has been
+ * invoiced and paid. Under the stays: Invoices & payments (InvoicePanel).
  *
  * Every mutation goes through the API and the agreement is re-read from the
  * server afterwards, so what is on screen is always what Postgres holds.
  */
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { describeNights } from '@/utils/corporateSchedule';
 import {
   BILLING_CADENCE_LABELS,
@@ -42,7 +45,12 @@ import { downloadOfferPdf, offerFromAgreement } from './offer';
 import InvoicePanel from './InvoicePanel';
 import CleaningPlanModal from './CleaningPlanModal';
 import AddReservationModal from './AddReservationModal';
-import { missingBillingDetails } from '@/utils/corporateInvoice';
+import { missingBillingDetails, type CorporateInvoice } from '@/utils/corporateInvoice';
+import { agreementBilling, type StayBilling } from '@/utils/corporateBilling';
+import { describeChanges } from '@/utils/corporateLiveStays';
+import { isInsideStay } from '@/utils/corporateCleaning';
+import { pragueToday } from '@/utils/periodUtils';
+import { czkExact, listInvoices } from './invoiceApi';
 import {
   MAX_COMMISSION_PERCENT,
   agreementCommissionCzk,
@@ -79,7 +87,10 @@ export default function AgreementDetail({ agreement, canEdit, onChanged, onDelet
   const [editing, setEditing] = useState(false);
   const [lastRun, setLastRun] = useState<{ created: number; failed: number } | null>(null);
   const [guestPush, setGuestPush] = useState<{ updated: string[]; failed: { stayId: string; error: string }[] } | null>(null);
-  const [showInvoices, setShowInvoices] = useState(false);
+  /** The agreement's invoices — shared by the stays (invoiced / paid) and the Invoices panel. */
+  const [invoices, setInvoices] = useState<CorporateInvoice[] | null>(null);
+  const [invoiceLoadError, setInvoiceLoadError] = useState<string | null>(null);
+  const invoicesRef = useRef<HTMLDivElement>(null);
   /** Form the Invoices panel opens on; bumping `invoiceKey` remounts it there. */
   const [invoiceForm, setInvoiceForm] = useState<'none' | 'monthly'>('none');
   const [invoiceKey, setInvoiceKey] = useState(0);
@@ -90,6 +101,25 @@ export default function AgreementDetail({ agreement, canEdit, onChanged, onDelet
   const [commissionPush, setCommissionPush] = useState<CommissionSyncResult | null>(null);
   /** The Invoice pill appears once a Czech invoice could be addressed and sent. */
   const billingMissing = missingBillingDetails(agreement);
+
+  const reloadInvoices = useCallback(async () => {
+    try {
+      setInvoices(await listInvoices(agreement.id));
+      setInvoiceLoadError(null);
+    } catch (e) {
+      setInvoiceLoadError((e as Error).message);
+    }
+  }, [agreement.id]);
+  useEffect(() => {
+    void reloadInvoices();
+  }, [reloadInvoices]);
+  const billing = useMemo(
+    () => (invoices ? agreementBilling(agreement.stays, invoices, pragueToday()) : null),
+    [agreement.stays, invoices],
+  );
+  /** Invoices & payments: shown once the client can be invoiced, or as soon as it has invoices. */
+  const showInvoicePanel = scheduled && (billingMissing.length === 0 || (invoices?.length ?? 0) > 0);
+  const scrollToInvoices = () => invoicesRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
 
   const s = agreement.summary;
   const pct = agreement.commissionPercent;
@@ -299,21 +329,21 @@ export default function AgreementDetail({ agreement, canEdit, onChanged, onDelet
               Add reservation
             </button>
           )}
-          {billingMissing.length === 0 && scheduled && (
+          {showInvoicePanel && (
             <button
-              onClick={() => {
-                setInvoiceForm('none');
-                setShowInvoices((v) => !v);
-              }}
-              title="Create, schedule and send invoices to the company"
-              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-full text-sm font-medium shadow-sm border ${
-                showInvoices ? 'bg-emerald-600 border-emerald-600 text-white' : 'bg-white border-emerald-300 text-emerald-700 hover:bg-emerald-50'
-              }`}
+              onClick={scrollToInvoices}
+              title="Invoices & payments — sent invoices, what is paid and what is outstanding; create and schedule new ones"
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-full text-sm font-medium shadow-sm border bg-white border-emerald-300 text-emerald-700 hover:bg-emerald-50"
             >
               <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
               </svg>
-              Invoice
+              Invoices
+              {billing && billing.overdueCount > 0 ? (
+                <span className="rounded-full bg-red-100 px-1.5 text-[11px] font-semibold text-red-700">{billing.overdueCount} overdue</span>
+              ) : billing && billing.outstandingCount > 0 ? (
+                <span className="rounded-full bg-amber-100 px-1.5 text-[11px] font-semibold text-amber-800">{billing.outstandingCount} open</span>
+              ) : null}
             </button>
           )}
           {scheduled && <button
@@ -479,16 +509,6 @@ export default function AgreementDetail({ agreement, canEdit, onChanged, onDelet
         />
       )}
 
-      {showInvoices && billingMissing.length === 0 && (
-        <InvoicePanel
-          key={invoiceKey}
-          agreement={agreement}
-          canEdit={canEdit}
-          initialForm={invoiceForm}
-          onClose={() => setShowInvoices(false)}
-        />
-      )}
-
       {showAddReservation && hasSchedule(agreement) && (
         <AddReservationModal
           agreement={agreement}
@@ -502,7 +522,8 @@ export default function AgreementDetail({ agreement, canEdit, onChanged, onDelet
             setShowAddReservation(false);
             setInvoiceForm('monthly');
             setInvoiceKey((k) => k + 1);
-            setShowInvoices(true);
+            // The panel remounts on its monthly form this render; scroll once it's there.
+            setTimeout(scrollToInvoices, 50);
           }}
         />
       )}
@@ -534,12 +555,28 @@ export default function AgreementDetail({ agreement, canEdit, onChanged, onDelet
                   onRun={run}
                   onRefresh={refresh}
                   onCreate={() => void createBookings([stay.id])}
+                  billing={billing?.byStay[stay.id]}
                 />
               ))}
             </tbody>
           </table>
         </div>
       </div>
+
+      {showInvoicePanel && (
+        <InvoicePanel
+          key={invoiceKey}
+          ref={invoicesRef}
+          agreement={agreement}
+          canEdit={canEdit}
+          canCreate={canEdit && billingMissing.length === 0}
+          invoices={invoices}
+          loadError={invoiceLoadError}
+          onReload={reloadInvoices}
+          billing={billing}
+          initialForm={invoiceForm}
+        />
+      )}
     </div>
   );
 }
@@ -550,6 +587,38 @@ function StayCommission({ stay, percent }: { stay: CorporateStay; percent: numbe
   return (
     <div className="text-[10px] text-rose-500 tabular-nums" title={`${percent} % commission invoiced back by the company`}>
       −{formatCzk(commissionCzk(stay.priceCzk, percent))} comm.
+    </div>
+  );
+}
+
+/**
+ * "invoiced 51 718 · paid 27 518" under a created stay's price, from the
+ * invoice lines; amber when every night is invoiced but the total differs
+ * from Beds24.
+ */
+function StayBillingLine({ stay, billing: b }: { stay: CorporateStay; billing: StayBilling }) {
+  if (stay.status !== 'created' && b.invoicedCzk === 0) return null;
+  if (b.invoicedCzk === 0 && b.scheduledNights === 0) {
+    return <div className="text-[10px] text-gray-400">not invoiced yet</div>;
+  }
+  const off = b.gapCzk !== null && Math.abs(b.gapCzk) >= 1;
+  return (
+    <div
+      className={`text-[10px] tabular-nums ${off ? 'text-amber-700' : 'text-gray-500'}`}
+      title={
+        `${b.invoicedNights} of ${stay.nights} nights on issued invoices` +
+        (b.scheduledNights > 0 ? `, ${b.scheduledNights} on scheduled ones` : '') +
+        (off ? ` — ${b.gapCzk! > 0 ? `${czkExact(b.gapCzk!)} of the Beds24 price is on no invoice` : `${czkExact(-b.gapCzk!)} more invoiced than Beds24's price`}` : '')
+      }
+    >
+      {b.invoicedCzk > 0 ? <>invoiced {czkExact(b.invoicedCzk)}</> : <>{b.scheduledNights} n scheduled</>}
+      {b.paidCzk > 0 && (
+        <>
+          {' · '}
+          <span className="text-green-700">paid {czkExact(b.paidCzk)}</span>
+        </>
+      )}
+      {off && <div>{b.gapCzk! > 0 ? `${czkExact(b.gapCzk!)} not invoiced` : `${czkExact(-b.gapCzk!)} over-invoiced`}</div>}
     </div>
   );
 }
@@ -742,11 +811,14 @@ function StayRow({
   onRun,
   onRefresh,
   onCreate,
+  billing,
 }: {
   stay: CorporateStay;
   agreement: AgreementDetailDto;
   canEdit: boolean;
   busy: string | null;
+  /** Invoiced / paid on this stay; undefined while the invoices load (or none apply). */
+  billing?: StayBilling;
   onRun: (key: string, fn: () => Promise<void>) => Promise<void>;
   onRefresh: () => Promise<void>;
   onCreate: () => void;
@@ -763,6 +835,11 @@ function StayRow({
   const ownPhone = stay.guestPhone ?? agreement.guestPhone ?? agreement.repPhone ?? '';
   const editable = stay.status === 'planned' || stay.status === 'failed';
   const rowBusy = busy === `stay:${stay.id}`;
+  /** The booking as created, when Beds24 has changed it since (dates, price, room, cancelled). */
+  const agreed = stay.beds24?.agreed ?? null;
+  const changed = stay.beds24?.changes ?? [];
+  const cleaningsOutside = (stay.cleaningPlan?.dates ?? []).filter((d) => !isInsideStay(stay.arrival, stay.departure, d));
+  const cleaningsInside = (stay.cleaningPlan?.dates.length ?? 0) - cleaningsOutside.length;
 
   async function patch(body: Record<string, unknown>) {
     await onRun(`stay:${stay.id}`, async () => {
@@ -806,8 +883,20 @@ function StayRow({
   return (
     <tr className={dim ? 'bg-gray-50/60 text-gray-400' : ''}>
       <td className="px-4 py-2 text-xs tabular-nums">{stay.seq}</td>
-      <td className="px-3 py-2 whitespace-nowrap">{formatStayRange(stay.arrival, stay.departure)}</td>
-      <td className="px-3 py-2 text-right tabular-nums">{stay.nights}</td>
+      <td className="px-3 py-2 whitespace-nowrap">
+        {formatStayRange(stay.arrival, stay.departure)}
+        {agreed && changed.includes('dates') && (
+          <div className="text-[10px] text-amber-700" title="As the app created the booking — Beds24 has changed it since">
+            agreed {formatStayRange(agreed.arrival, agreed.departure)}
+          </div>
+        )}
+      </td>
+      <td className="px-3 py-2 text-right tabular-nums">
+        {stay.nights}
+        {agreed && changed.includes('dates') && agreed.nights !== stay.nights && (
+          <div className="text-[10px] text-amber-700">was {agreed.nights}</div>
+        )}
+      </td>
       <td className="px-3 py-2 whitespace-nowrap">
         {canEdit && editable ? (
           <select
@@ -821,6 +910,10 @@ function StayRow({
           </select>
         ) : (
           <span title={roomLabelFor(stay.roomId)}>{roomShortLabel(stay.roomId)}</span>
+        )}
+        {stay.beds24?.unit && <div className="text-[10px] text-gray-400" title="Apartment in Beds24">{stay.beds24.unit}</div>}
+        {agreed && changed.includes('room') && (
+          <div className="text-[10px] text-amber-700">was {roomShortLabel(agreed.roomId)}</div>
         )}
       </td>
       <td className="px-3 py-2 min-w-[180px]">
@@ -889,8 +982,15 @@ function StayRow({
             <span className={stay.priceCzk === null ? 'text-amber-600' : 'tabular-nums'}>
               {stay.priceCzk === null ? 'no price' : formatCzk(stay.priceCzk)}
             </span>
-            {stay.priceSource && <div className="text-[10px] text-gray-400">{PRICE_SOURCE_LABEL[stay.priceSource]}</div>}
+            {agreed && changed.includes('price') ? (
+              <div className="text-[10px] text-amber-700" title="Price in Beds24 now; the agreed price was">
+                Beds24 · was {agreed.priceCzk === null ? 'no price' : formatCzk(agreed.priceCzk)}
+              </div>
+            ) : (
+              stay.priceSource && <div className="text-[10px] text-gray-400">{PRICE_SOURCE_LABEL[stay.priceSource]}</div>
+            )}
             <StayCommission stay={stay} percent={agreement.commissionPercent} />
+            {billing && <StayBillingLine stay={stay} billing={billing} />}
           </div>
         )}
       </td>
@@ -898,9 +998,26 @@ function StayRow({
         <div className="flex flex-col gap-0.5">
           <StayStatusBadge status={stay.status} />
           {stay.reservationNumber && <CopyText value={stay.reservationNumber} />}
-          {stay.cleaningPlan && stay.cleaningPlan.dates.length > 0 && (
-            <span className="text-[11px] text-teal-700" title={stay.cleaningPlan.dates.join(', ')}>
-              🧹 {stay.cleaningPlan.dates.length} mid-stay cleaning{stay.cleaningPlan.dates.length === 1 ? '' : 's'}
+          {stay.beds24 && changed.length > 0 && (
+            <span
+              className="text-[10px] font-medium text-amber-700"
+              title={`Changed in Beds24 after the app booked it${stay.beds24.modifiedAt ? ` (last change ${new Date(stay.beds24.modifiedAt).toLocaleString('en-GB')})` : ''}. This row shows Beds24; invoices bill Beds24's dates and price.`}
+            >
+              {stay.beds24.cancelled ? 'cancelled in Beds24' : `${describeChanges(changed)} changed in Beds24`}
+            </span>
+          )}
+          {stay.cleaningPlan && stay.cleaningPlan.dates.length > 0 && stay.status !== 'cancelled' && (
+            <span
+              className={`text-[11px] ${cleaningsOutside.length > 0 ? 'text-amber-700' : 'text-teal-700'}`}
+              title={
+                cleaningsOutside.length > 0
+                  ? `Outside the stay now, not sent to the cleaning app: ${cleaningsOutside.join(', ')}. Edit cleanings to remove them.`
+                  : stay.cleaningPlan.dates.join(', ')
+              }
+            >
+              🧹 {cleaningsOutside.length > 0 ? `${cleaningsInside} of ${stay.cleaningPlan.dates.length}` : stay.cleaningPlan.dates.length} mid-stay cleaning
+              {stay.cleaningPlan.dates.length === 1 ? '' : 's'}
+              {cleaningsOutside.length > 0 && ' in the stay'}
             </span>
           )}
           {stay.status === 'failed' && stay.error && (

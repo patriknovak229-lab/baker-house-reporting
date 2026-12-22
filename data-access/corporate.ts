@@ -22,6 +22,8 @@ import {
   type CorporateStay,
 } from '@/utils/corporateShared';
 import type { ClientInput, MaterialisedStay, ScheduleInput } from '@/utils/corporateInput';
+import { applyLiveBookings, liveLookupNumbers, type LiveBooking } from '@/utils/corporateLiveStays';
+import { getMirroredBookingsPg } from '@/data-access/bookingsMirror';
 
 // ─── Ids ─────────────────────────────────────────────────────────────────────
 
@@ -208,9 +210,13 @@ export async function setAgreementSchedule(
   return updated.length > 0;
 }
 
-/** Every agreement, newest first, each with its stay roll-up. */
-export async function listAgreements(): Promise<AgreementListItem[]> {
-  const [agreements, stays] = await Promise.all([
+/**
+ * Every agreement, newest first, each with its stay roll-up. `live` lays each
+ * created stay's Beds24 booking over it first (see withLiveBookings), so the
+ * totals follow a stay shortened or re-priced in Beds24.
+ */
+export async function listAgreements(opts: { live?: boolean } = {}): Promise<AgreementListItem[]> {
+  const [agreements, rawStays] = await Promise.all([
     db.select().from(corporateAgreements).orderBy(desc(corporateAgreements.createdAt)),
     db
       .select({
@@ -220,9 +226,16 @@ export async function listAgreements(): Promise<AgreementListItem[]> {
         priceCzk: corporateStays.priceCzk,
         arrival: corporateStays.arrival,
         departure: corporateStays.departure,
+        roomId: corporateStays.roomId,
+        reservationNumber: corporateStays.reservationNumber,
       })
       .from(corporateStays),
   ]);
+  let stays = rawStays.map((s) => ({ ...s, priceCzk: toNum(s.priceCzk) }));
+  if (opts.live) {
+    const live = await loadLiveBookings(liveLookupNumbers(stays));
+    if (live) stays = applyLiveBookings(stays, live);
+  }
   const byAgreement = new Map<string, typeof stays>();
   for (const s of stays) {
     const list = byAgreement.get(s.agreementId) ?? [];
@@ -231,9 +244,7 @@ export async function listAgreements(): Promise<AgreementListItem[]> {
   }
   return agreements.map((a) => ({
     ...agreementRowToDto(a),
-    summary: summariseStays(
-      (byAgreement.get(a.id) ?? []).map((s) => ({ ...s, priceCzk: toNum(s.priceCzk) })),
-    ),
+    summary: summariseStays(byAgreement.get(a.id) ?? []),
   }));
 }
 
@@ -265,6 +276,58 @@ export async function getAgreementDetail(id: string): Promise<AgreementDetail | 
   const [agreement, stays] = await Promise.all([getAgreement(id), listStays(id)]);
   if (!agreement) return null;
   return { ...agreement, stays, summary: summariseStays(stays) };
+}
+
+// ─── Live Beds24 bookings ────────────────────────────────────────────────────
+
+/**
+ * The bookings mirror's view of these reservations, or null when it can't be
+ * read (the screen then shows the stays as created — never an error).
+ */
+async function loadLiveBookings(reservationNumbers: string[]): Promise<Map<string, LiveBooking> | null> {
+  if (reservationNumbers.length === 0) return new Map();
+  try {
+    const rows = await getMirroredBookingsPg(reservationNumbers);
+    return new Map(
+      rows.map((r) => [
+        r.reservationNumber,
+        {
+          reservationNumber: r.reservationNumber,
+          room: r.room,
+          checkInDate: r.checkInDate,
+          checkOutDate: r.checkOutDate,
+          nights: r.numberOfNights,
+          price: Number(r.price),
+          cancelled: r.isCancelled,
+          syncedAt: r.syncedAt ? r.syncedAt.toISOString() : null,
+          modifiedAt: r.modifiedAt ? r.modifiedAt.toISOString() : null,
+        },
+      ]),
+    );
+  } catch (err) {
+    console.error('[corporate] bookings mirror unreadable — showing stays as created:', err);
+    return null;
+  }
+}
+
+/**
+ * The agreement as the operator should SEE it: every created stay overlaid
+ * with its live Beds24 booking (dates, nights, price, room type, cancelled),
+ * the agreed values kept on `stay.beds24.agreed`, and the roll-up recomputed.
+ * For API responses only — server logic (invoicing, Beds24 writes) keeps
+ * working from the stored rows and reads Beds24 itself.
+ */
+export async function withLiveBookings(detail: AgreementDetail): Promise<AgreementDetail> {
+  const live = await loadLiveBookings(liveLookupNumbers(detail.stays));
+  if (!live || live.size === 0) return detail;
+  const stays = applyLiveBookings(detail.stays, live);
+  return { ...detail, stays, summary: summariseStays(stays) };
+}
+
+/** getAgreementDetail + withLiveBookings — what every route hands the client. */
+export async function getAgreementDetailLive(id: string): Promise<AgreementDetail | null> {
+  const detail = await getAgreementDetail(id);
+  return detail ? withLiveBookings(detail) : null;
 }
 
 export async function updateAgreement(

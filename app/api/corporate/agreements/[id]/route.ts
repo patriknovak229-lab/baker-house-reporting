@@ -23,7 +23,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { requireAccess } from '@/utils/authGuard';
 import { parseAgreementPatch } from '@/utils/corporateInput';
-import { deleteAgreement, getAgreement, getAgreementDetail, listStays, updateAgreement } from '@/data-access/corporate';
+import { deleteAgreement, getAgreement, getAgreementDetail, getAgreementDetailLive, listStays, updateAgreement } from '@/data-access/corporate';
 import { getAccessToken } from '@/utils/beds24Auth';
 import { modifyBookingGroup, staysNeedingGuestPush } from '@/utils/corporateBooking';
 import { agreementHasIssuedInvoices } from '@/data-access/corporateInvoices';
@@ -35,7 +35,7 @@ export async function GET(_req: NextRequest, ctx: Ctx) {
   const guard = await requireAccess('corporate', 'view');
   if ('error' in guard) return guard.error;
   const { id } = await ctx.params;
-  const agreement = await getAgreementDetail(id);
+  const agreement = await getAgreementDetailLive(id);
   if (!agreement) return NextResponse.json({ error: 'Agreement not found' }, { status: 404 });
   return NextResponse.json({ agreement });
 }
@@ -102,7 +102,7 @@ export async function PATCH(req: NextRequest, ctx: Ctx) {
     commissionPush = await syncAgreementCommission(after.commissionPercent, await listStays(id), { apply: true });
   }
 
-  const agreement = await getAgreementDetail(id);
+  const agreement = await getAgreementDetailLive(id);
   return NextResponse.json({ agreement, guestPush, commissionPush });
 }
 

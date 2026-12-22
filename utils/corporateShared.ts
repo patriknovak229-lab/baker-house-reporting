@@ -191,6 +191,30 @@ export interface CorporateStay {
   bookedAt: string | null;
   createdAt: string;
   updatedAt: string;
+  /**
+   * The live Beds24 booking behind a CREATED stay, as the bookings mirror last
+   * saw it. Only the API's read responses attach it (utils/corporateLiveStays);
+   * when present, `arrival`/`departure`/`nights`/`priceCzk`/`roomId` above are
+   * already Beds24's. Absent = never booked, or not in the mirror yet.
+   */
+  beds24?: StayBeds24 | null;
+}
+
+/** What changed on a booking in Beds24 after the app created it. */
+export type StayBeds24Change = 'dates' | 'price' | 'room' | 'cancelled';
+
+/** A created stay's live booking — see CorporateStay.beds24. */
+export interface StayBeds24 {
+  /** Physical unit as Beds24 has it ("K.202"), or null while unallocated. */
+  unit: string | null;
+  cancelled: boolean;
+  /** When the bookings mirror last saw the booking (ISO), and when Beds24 last changed it. */
+  syncedAt: string | null;
+  modifiedAt: string | null;
+  /** Empty when the booking still matches what the app created. */
+  changes: StayBeds24Change[];
+  /** The stay as created (the agreed terms) — set whenever `changes` is non-empty. */
+  agreed: Pick<CorporateStay, 'arrival' | 'departure' | 'nights' | 'priceCzk' | 'roomId'> | null;
 }
 
 /** Roll-up of an agreement's stays, as the list and the detail header show it. */
