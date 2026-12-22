@@ -15,8 +15,10 @@ import {
   paidByReservation,
   parseDueRule,
   perNightAmounts,
+  priorInvoiceLines,
   shiftMonth,
   variableSymbol,
+  type CorporateInvoice,
   type InvoiceSourceStay,
 } from './corporateInvoice';
 
@@ -283,5 +285,74 @@ describe('invoiceCoverage (reservation added after invoices were set up)', () =>
 
   it('returns nothing for an empty stay', () => {
     expect(invoiceCoverage({ arrival: '2027-01-11', departure: '2027-01-11' }, invoices)).toEqual([]);
+  });
+});
+
+describe('buildInvoiceLines — true-up after a booking changes', () => {
+  // MITEA: December issued while BH-2 was 73 nights / 143 485 Kč.
+  const decIssued = {
+    id: 'CI-dec',
+    status: 'paid' as const,
+    invoiceNumber: 'INV-C2026-001',
+    lines: buildInvoiceLines(LONG_STAY, '2026-12-01', '2026-12-31').lines,
+  };
+  // Then shortened in Beds24 to 12 Jan at 55 000 Kč.
+  const shortened = [LONG_STAY[0], { ...LONG_STAY[1], departure: '2027-01-12', priceCzk: 55000 }];
+
+  it('December billed 27 518 for BH-2 at the old price', () => {
+    expect(decIssued.lines.find((l) => l.stayId === 'CS-x-002')?.amountCzk).toBe(27518);
+  });
+
+  it('January settles the difference: 24 200 + (30 800 − 27 518) = 27 482', () => {
+    const jan = buildInvoiceLines(shortened, '2027-01-01', '2027-01-31', priorInvoiceLines([decIssued]));
+    expect(jan.totalCzk).toBe(27482);
+    expect(jan.lines[0]).toMatchObject({
+      nights: 11,
+      amountCzk: 27482,
+      adjustment: { priorInvoicedCzk: 27518, priorDueCzk: 30800, amountCzk: 3282, priorInvoiceNumbers: ['INV-C2026-001'] },
+    });
+    // The stay now adds up to its Beds24 price.
+    expect(27518 + jan.totalCzk).toBe(55000);
+  });
+
+  it('without earlier invoices it is the plain spread (what INV-C2026-002 billed)', () => {
+    expect(buildInvoiceLines(shortened, '2027-01-01', '2027-01-31').totalCzk).toBe(24200);
+  });
+
+  it('changes nothing when the booking did not change', () => {
+    const plain = buildInvoiceLines(LONG_STAY, '2027-01-01', '2027-01-31');
+    const trued = buildInvoiceLines(LONG_STAY, '2027-01-01', '2027-01-31', priorInvoiceLines([decIssued]));
+    expect(trued.totalCzk).toBe(plain.totalCzk);
+    expect(trued.lines.every((l) => l.adjustment === undefined)).toBe(true);
+  });
+
+  it('settles once: the month after a trued-up one is the plain spread', () => {
+    const longer = [LONG_STAY[0], { ...LONG_STAY[1], priceCzk: 150000 }];
+    const jan = { id: 'CI-jan', status: 'sent' as const, invoiceNumber: 'INV-C2026-002', lines: buildInvoiceLines(longer, '2027-01-01', '2027-01-31', priorInvoiceLines([decIssued])).lines };
+    expect(jan.lines.find((l) => l.stayId === 'CS-x-002')?.adjustment).toBeDefined();
+    const feb = buildInvoiceLines(longer, '2027-02-01', '2027-02-28', priorInvoiceLines([decIssued, jan]));
+    expect(feb.lines.find((l) => l.stayId === 'CS-x-002')?.adjustment).toBeUndefined();
+    const total = [decIssued, jan].flatMap((i) => i.lines).filter((l) => l.stayId === 'CS-x-002').reduce((a, l) => a + l.amountCzk, 0) + feb.lines.find((l) => l.stayId === 'CS-x-002')!.amountCzk;
+    expect(total).toBe(150000);
+  });
+
+  it('leaves the settling to the invoice that continues the stay, not a later one', () => {
+    // January still scheduled → February must not settle December's difference.
+    const feb = buildInvoiceLines([LONG_STAY[0], { ...LONG_STAY[1], priceCzk: 150000 }], '2027-02-01', '2027-02-28', priorInvoiceLines([decIssued]));
+    expect(feb.lines.every((l) => l.adjustment === undefined)).toBe(true);
+  });
+
+  it('deducts when the price went down, never below 0 on the line', () => {
+    const cheaper = [LONG_STAY[0], { ...LONG_STAY[1], departure: '2027-01-02', priceCzk: 10000 }];
+    const jan = buildInvoiceLines(cheaper, '2027-01-01', '2027-01-31', priorInvoiceLines([decIssued]));
+    expect(jan.lines[0].adjustment?.amountCzk).toBeLessThan(0);
+    expect(jan.lines[0].amountCzk).toBe(0);
+  });
+
+  it('ignores void invoices and the excluded one', () => {
+    const voided = { ...decIssued, status: 'void' as const };
+    expect(priorInvoiceLines([voided])).toEqual([]);
+    expect(priorInvoiceLines([decIssued], ['CI-dec'])).toEqual([]);
+    expect(priorInvoiceLines([{ ...decIssued, invoiceNumber: null }] as Pick<CorporateInvoice, 'id' | 'status' | 'invoiceNumber' | 'lines'>[])).toEqual([]);
   });
 });

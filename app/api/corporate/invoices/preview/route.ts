@@ -2,9 +2,12 @@
  * POST /api/corporate/invoices/preview — what invoices over these ranges would
  * bill right now, without saving anything.
  *
- * Body: { agreementId, ranges: [{ from: first night, to: last night }] }
+ * Body: { agreementId, ranges: [{ from: first night, to: last night }], excludeInvoiceId? }
  * → { previews: InvoicePreview[] } in the same order, plus `verified` (false
  *   when Beds24 couldn't be read and the lines come from the agreement only).
+ * Lines are trued up against the agreement's other issued invoices
+ * (buildInvoiceLines); `excludeInvoiceId` = the invoice a replacement would
+ * void, left out of that.
  *
  * One Beds24 read for all ranges, so the monthly form can preview a whole
  * schedule in one call. Auth: corporate view.
@@ -12,7 +15,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { requireAccess } from '@/utils/authGuard';
 import { getAgreementDetail } from '@/data-access/corporate';
-import { isValidRange } from '@/utils/corporateInvoice';
+import { isValidRange, priorInvoiceLines } from '@/utils/corporateInvoice';
+import { listInvoicesForAgreement } from '@/data-access/corporateInvoices';
 import { loadReservationsByNumber, previewFromData } from '@/utils/corporateInvoiceService';
 import { optStr } from '@/utils/corporateInput';
 
@@ -43,7 +47,9 @@ export async function POST(req: NextRequest) {
   const agreement = await getAgreementDetail(agreementId);
   if (!agreement) return NextResponse.json({ error: 'Agreement not found' }, { status: 404 });
 
-  const reservations = await loadReservationsByNumber();
-  const previews = ranges.map((r) => previewFromData(agreement, r.from, r.to, reservations));
+  const exclude = optStr(body.excludeInvoiceId, 40);
+  const [reservations, invoices] = await Promise.all([loadReservationsByNumber(), listInvoicesForAgreement(agreementId)]);
+  const prior = priorInvoiceLines(invoices, exclude ? [exclude] : []);
+  const previews = ranges.map((r) => previewFromData(agreement, r.from, r.to, reservations, prior));
   return NextResponse.json({ previews, verified: reservations !== null });
 }

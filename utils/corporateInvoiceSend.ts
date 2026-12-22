@@ -89,14 +89,24 @@ export async function renderInvoicePdf(inv: CorporateInvoice): Promise<Buffer> {
   return generatePDF(await renderIssuedInvoiceHtml(inv));
 }
 
+/** "21. 12. 2026" — for the Czech sentences. */
+function czDate(ymd: string): string {
+  const [y, m, d] = ymd.slice(0, 10).split('-').map(Number);
+  return `${d}. ${m}. ${y}`;
+}
+
 function emailText(inv: CorporateInvoice): string {
   const period = describePeriod(inv);
   const amount = `${(inv.amountCzk ?? 0).toLocaleString('cs-CZ', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} Kč`;
   const due = offerDate(inv.dueDate);
+  const replaces = inv.billTo?.replaces;
   return [
     'Dobrý den,',
     '',
     `v příloze zasíláme fakturu č. ${inv.invoiceNumber} za ubytování (${period}) na částku ${amount}, splatnou ${due}.`,
+    replaces
+      ? `Tato faktura nahrazuje fakturu č. ${replaces.invoiceNumber} ze dne ${czDate(replaces.issueDate)}, která se tímto ruší. Původní fakturu prosím nehraďte.`
+      : '',
     inv.includePaymentDetails ? `Platební údaje a QR kód najdete na faktuře (variabilní symbol ${inv.invoiceNumber?.replace(/\D/g, '')}).` : '',
     '',
     'Děkujeme za spolupráci.',
@@ -106,6 +116,9 @@ function emailText(inv: CorporateInvoice): string {
     'Hello,',
     '',
     `Please find attached invoice ${inv.invoiceNumber} for accommodation (${period}), amount ${amount}, due ${due}.`,
+    replaces
+      ? `This invoice replaces invoice ${replaces.invoiceNumber} of ${offerDate(replaces.issueDate)}, which is hereby cancelled. Please do not pay the original invoice.`
+      : '',
     inv.includePaymentDetails ? `Payment details and a QR code are on the invoice (variable symbol ${inv.invoiceNumber?.replace(/\D/g, '')}).` : '',
     '',
     'Thank you for your business.',
@@ -139,7 +152,9 @@ export async function sendInvoice(
     const result = await sendMailWithRetry({
       to,
       messageId: `<${inv.invoiceNumber}-${Date.now()}@bakerhouseapartments.cz>`,
-      subject: `Faktura / Invoice ${inv.invoiceNumber} – Baker House Apartments`,
+      subject: inv.billTo?.replaces
+        ? `Faktura / Invoice ${inv.invoiceNumber} (nahrazuje / replaces ${inv.billTo.replaces.invoiceNumber}) – Baker House Apartments`
+        : `Faktura / Invoice ${inv.invoiceNumber} – Baker House Apartments`,
       text: emailText(inv),
       attachments: [{ filename: invoiceFilename(inv), content: pdf, contentType: 'application/pdf' }],
       label: inv.invoiceNumber,

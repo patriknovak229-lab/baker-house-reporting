@@ -212,6 +212,28 @@ client has invoices. The **Invoices** pill in the header jumps there and shows
 whole crowns (cumulative rounding, sums back exactly) and an invoice takes the
 nights inside its range — so a 73-night stay split Dec/Jan/Feb adds back to
 its price to the crown, whatever mix of monthly and ad hoc invoices covers it.
+
+**True-up** (`buildInvoiceLines` with the agreement's other issued lines,
+tested): issued lines are frozen, so when a booking changes after some of its
+nights were invoiced, the line that continues the stay right where its earlier
+issued lines end also settles the difference — what those nights come to at
+today's price minus what was invoiced for them — shown on the document as
+*"vč. doplatku / incl. balance … dříve vyfakturováno / invoiced before …"* and
+as a preview note. MITEA BH-96733484 (Dec billed 27 518 at 73 n / 143 485;
+shortened to 25 n / 55 000): January = 24 200 + 30 800 − 27 518 = **27 482**.
+Unchanged bookings give exactly the plain spread; it settles once (a later
+month never repeats it); a line never goes below 0.
+
+**Replace** (Invoices row, issued/sent and unpaid; `replaceInvoice` in
+`utils/corporateInvoiceService.ts`, action `replace`): a NEW invoice over the
+same nights, issued today and emailed now, with *"Tato faktura nahrazuje fakturu
+č. … ze dne …, která se tímto ruší. Původní fakturu prosím nehraďte."* (CZ + EN)
+on the document, in the email and the subject; then the old one is voided
+(number used, revenue record → mistake). The amount is computed fresh and
+REQUIRES a verified Beds24 read (never the agreed figures). Due date: the old
+one if still ahead, else +7 days. The note lives in the frozen `bill_to` jsonb
+(`replaces`) — no migration. The rows show *replaces / replaced by*. Refused
+for paid, void or bank-matched invoices.
 Stays are overlaid with the **live Beds24 booking** (`utils/corporateInvoiceService.ts`):
 its dates/price win when they differ, a booking cancelled in Beds24 is left
 off, the guest name comes from Beds24; every difference shows as a note in the

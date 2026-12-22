@@ -7,6 +7,10 @@
  *   reschedule  scheduled only: { issueDate, dueDate }
  *   cancel      scheduled only — removed, it never existed as a document
  *   void        issued/sent → void; the number stays used, revenue record → "mistake"
+ *   replace     issued/sent, unpaid → a NEW invoice over the same nights, issued
+ *               today with "replaces <number>" printed on it and emailed now; the
+ *               old one is voided. Amount computed fresh (live Beds24 + true-up).
+ *               { dueDate? } (default: the old due date if still ahead, else +7 days)
  *   markPaid    { paidAt? (default today) }
  *   unmarkPaid  paid → sent (or issued if it was never emailed)
  *   snooze      hide the Transactions payment check for { days } (1–30)
@@ -21,7 +25,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { requireAccess } from '@/utils/authGuard';
 import { deleteScheduledInvoice, getInvoice, updateInvoice } from '@/data-access/corporateInvoices';
-import { InvoiceError, issueInvoice, voidInvoice } from '@/utils/corporateInvoiceService';
+import { InvoiceError, issueInvoice, replaceInvoice, voidInvoice } from '@/utils/corporateInvoiceService';
 import { fileInvoiceToDrive, sendInvoice, tryFileInvoiceToDrive } from '@/utils/corporateInvoiceSend';
 import { addDays, isYmd } from '@/utils/corporateSchedule';
 import { optNum, optStr } from '@/utils/corporateInput';
@@ -89,6 +93,35 @@ export async function POST(req: NextRequest) {
         if (inv.status === 'scheduled') return bad('Cancel a scheduled invoice instead');
         const invoice = await voidInvoice(id);
         return NextResponse.json({ invoice });
+      }
+      case 'replace': {
+        const dueDate = body.dueDate === undefined || body.dueDate === null ? null : body.dueDate;
+        if (dueDate !== null && !isYmd(dueDate)) return bad('dueDate must be YYYY-MM-DD');
+        const replaced = await replaceInvoice(id, { today, dueDate, createdBy: guard.email });
+        const newId = replaced.invoice.id;
+        let invoice = replaced.invoice;
+        let outcome: 'sent' | 'deferred' | null = null;
+        let sendError: string | null = null;
+        let pdf: Buffer | undefined;
+        try {
+          const sent = await sendInvoice(newId);
+          invoice = sent.invoice;
+          outcome = sent.outcome;
+          pdf = sent.pdf;
+        } catch (err) {
+          sendError = err instanceof Error ? err.message : String(err);
+        }
+        const driveError = await tryFileInvoiceToDrive(newId, pdf);
+        return NextResponse.json({
+          invoice,
+          replaced: replaced.voided,
+          voidError: replaced.voidError,
+          outcome,
+          sendError,
+          notes: replaced.preview.notes,
+          revenueError: replaced.revenueError,
+          driveError,
+        });
       }
       case 'markPaid': {
         if (inv.status !== 'issued' && inv.status !== 'sent') return bad(`A ${inv.status} invoice can't be marked paid`);

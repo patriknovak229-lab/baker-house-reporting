@@ -106,15 +106,58 @@ export interface CorporateInvoiceLine {
   stayPriceCzk: number;
   /** beds24 = dates/price read from the live booking; agreement = our stay row. */
   source: 'beds24' | 'agreement';
+  /**
+   * Set when the line settles a difference left by earlier invoices of this
+   * stay (see buildInvoiceLines): the booking's price changed after they were
+   * issued. amountCzk already includes it.
+   */
+  adjustment?: {
+    /** What earlier issued invoices billed for this stay's earlier nights. */
+    priorInvoicedCzk: number;
+    /** What those nights come to at the stay's price today. */
+    priorDueCzk: number;
+    /** priorDueCzk − priorInvoicedCzk: added to this line (negative = deducted). */
+    amountCzk: number;
+    priorInvoiceNumbers: string[];
+  };
 }
 
-/** Who the invoice is addressed to — snapshotted when it is issued. */
+/**
+ * Who the invoice is addressed to — snapshotted when it is issued, together
+ * with the rest of the document header (kept in the same frozen jsonb).
+ */
 export interface CorporateBillTo {
   companyName: string;
   companyAddress: string;
   ico: string;
   vatNumber: string;
   billingEmail: string;
+  /** This invoice replaces (corrects) an earlier one, voided when this was issued. */
+  replaces?: { invoiceId: string; invoiceNumber: string; issueDate: string };
+}
+
+/** A line of an earlier ISSUED invoice — what the true-up in buildInvoiceLines settles against. */
+export interface PriorInvoiceLine {
+  invoiceNumber: string;
+  stayId: string;
+  from: string;
+  until: string;
+  amountCzk: number;
+}
+
+/** Lines of every numbered, non-void invoice except `excludeIds` — the input for the true-up. */
+export function priorInvoiceLines(
+  invoices: Pick<CorporateInvoice, 'id' | 'status' | 'invoiceNumber' | 'lines'>[],
+  excludeIds: string[] = [],
+): PriorInvoiceLine[] {
+  const out: PriorInvoiceLine[] = [];
+  for (const inv of invoices) {
+    if (!inv.invoiceNumber || !claimsNights(inv.status) || excludeIds.includes(inv.id)) continue;
+    for (const l of inv.lines ?? []) {
+      out.push({ invoiceNumber: inv.invoiceNumber, stayId: l.stayId, from: l.from, until: l.until, amountCzk: l.amountCzk });
+    }
+  }
+  return out;
 }
 
 export interface CorporateInvoice {
@@ -330,11 +373,24 @@ export function perNightAmounts(priceCzk: number, nights: number): number[] {
 /**
  * The invoice lines for the nights `periodFrom` … `periodTo` (both inclusive
  * nights) of `stays`. A stay with no night in the range contributes nothing.
+ *
+ * TRUE-UP (`prior`): issued invoices are frozen, so when a booking's price or
+ * length changes after some of its nights were invoiced, those nights stay
+ * billed at the old figures and plain spreading would never make the stay add
+ * up to its price. So the line that starts exactly where the stay's earlier
+ * issued lines end ALSO settles the difference: what those nights come to at
+ * today's price minus what was invoiced for them. MITEA BH-96733484: December
+ * billed 27 518 for 14 nights at the old price; shortened to 25 nights at
+ * 55 000, January = 24 200 (its own 11 nights) + 30 800 − 27 518 = 27 482, and
+ * the stay totals 55 000. When nothing changed the difference is 0 and the
+ * lines are exactly the plain spread. A line never goes below 0 — any excess
+ * already invoiced stays visible in the billing roll-up (corporateBilling).
  */
 export function buildInvoiceLines(
   stays: InvoiceSourceStay[],
   periodFrom: string,
   periodTo: string,
+  prior: PriorInvoiceLine[] = [],
 ): { lines: CorporateInvoiceLine[]; totalCzk: number; nights: number } {
   const lines: CorporateInvoiceLine[] = [];
   const rangeEnd = addDays(periodTo, 1); // exclusive
@@ -347,7 +403,32 @@ export function buildInvoiceLines(
     if (nights <= 0) continue;
     const perNight = perNightAmounts(s.priceCzk, stayNights);
     const offset = nightsBetween(s.arrival, from);
-    const amountCzk = perNight.slice(offset, offset + nights).reduce((a, b) => a + b, 0);
+    let amountCzk = perNight.slice(offset, offset + nights).reduce((a, b) => a + b, 0);
+
+    // Earlier issued lines of this stay; settle them only on the line that
+    // continues right where they end (so a later month never settles twice).
+    const earlier = prior.filter((p) => p.stayId === s.stayId && p.until <= from);
+    const issuedUntil = earlier.reduce((max, p) => (p.until > max ? p.until : max), '');
+    let adjustment: CorporateInvoiceLine['adjustment'];
+    if (earlier.length > 0 && issuedUntil === from) {
+      const clamp = (n: number) => Math.min(stayNights, Math.max(0, n));
+      const priorInvoicedCzk = earlier.reduce((a, p) => a + p.amountCzk, 0);
+      const priorDueCzk = earlier.reduce((a, p) => {
+        const k1 = clamp(nightsBetween(s.arrival, p.from));
+        const k2 = clamp(nightsBetween(s.arrival, p.until));
+        return a + perNight.slice(k1, Math.max(k1, k2)).reduce((x, y) => x + y, 0);
+      }, 0);
+      const diff = Math.round((priorDueCzk - priorInvoicedCzk) * 100) / 100;
+      if (diff !== 0) {
+        adjustment = {
+          priorInvoicedCzk,
+          priorDueCzk,
+          amountCzk: diff,
+          priorInvoiceNumbers: [...new Set(earlier.map((p) => p.invoiceNumber))],
+        };
+        amountCzk = Math.max(0, amountCzk + diff);
+      }
+    }
     lines.push({
       stayId: s.stayId,
       seq: s.seq,
@@ -363,6 +444,7 @@ export function buildInvoiceLines(
       stayNights,
       stayPriceCzk: s.priceCzk,
       source: s.source,
+      ...(adjustment ? { adjustment } : {}),
     });
   }
   return {

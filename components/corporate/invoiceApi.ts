@@ -4,7 +4,7 @@
  */
 import type { CorporateInvoice } from '@/utils/corporateInvoice';
 
-export type InvoiceAction = 'issue' | 'send' | 'reschedule' | 'cancel' | 'void' | 'markPaid' | 'unmarkPaid' | 'snooze' | 'fileToDrive';
+export type InvoiceAction = 'issue' | 'send' | 'reschedule' | 'cancel' | 'void' | 'markPaid' | 'unmarkPaid' | 'snooze' | 'fileToDrive' | 'replace';
 
 export interface ActionResult {
   invoice?: CorporateInvoice;
@@ -17,6 +17,11 @@ export interface ActionResult {
   /** fileToDrive: true = uploaded now, false = it was already there. */
   filed?: boolean;
   driveUrl?: string;
+  /** replace: the old invoice, now void (null if voiding failed → voidError). */
+  replaced?: CorporateInvoice | null;
+  voidError?: string | null;
+  /** replace: the new invoice was issued but the email failed. */
+  sendError?: string | null;
 }
 
 async function json<T>(res: Response): Promise<T> {

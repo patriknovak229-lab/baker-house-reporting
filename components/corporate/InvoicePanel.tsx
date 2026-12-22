@@ -132,6 +132,44 @@ const InvoicePanel = forwardRef<HTMLDivElement, Props>(function InvoicePanel(
 
   const sorted = invoices ?? [];
   const emptyScheduled = new Set(billing?.emptyScheduled ?? []);
+  /** Old invoice id → the number of the invoice that replaced it. */
+  const replacedBy = new Map(
+    sorted.filter((i) => i.billTo?.replaces && i.invoiceNumber).map((i) => [i.billTo!.replaces!.invoiceId, i.invoiceNumber!]),
+  );
+
+  async function replace(inv: CorporateInvoice) {
+    await run(`replace:${inv.id}`, async () => {
+      const { previews, verified } = await fetchPreviews(agreement.id, [{ from: inv.periodFrom, to: inv.periodTo }], inv.id);
+      if (!verified) throw new Error("Beds24 can't be read right now, so the new amount can't be checked — try again in a minute.");
+      const p = previews[0];
+      if (!p || p.totalCzk <= 0) throw new Error('Nothing booked and priced in this period any more — void the invoice instead.');
+      const due = inv.dueDate >= today ? inv.dueDate : addDays(today, 7);
+      const ok = window.confirm(
+        `Replace ${inv.invoiceNumber} (${czkExact(inv.amountCzk ?? 0)}) with a new invoice for ${periodText(inv)}?\n\n` +
+          `New amount: ${czkExact(p.totalCzk)} · due ${formatStayDate(due)}\n` +
+          (p.notes.length ? `${p.notes.join('\n')}\n` : '') +
+          `\nIt is issued today with "replaces ${inv.invoiceNumber} — please do not pay the original" printed on it and in the email, ` +
+          `sent to ${agreement.billingEmail} now, and ${inv.invoiceNumber} is voided.`,
+      );
+      if (!ok) return;
+      const r = await invoiceAction(inv.id, 'replace');
+      const bits: string[] = [];
+      if (r.invoice) {
+        bits.push(
+          `${r.invoice.invoiceNumber} issued (${czkExact(r.invoice.amountCzk ?? 0)})` +
+            (r.sendError ? '' : ` and sent to ${r.invoice.sentTo ?? agreement.billingEmail}`) +
+            `; ${inv.invoiceNumber} ${r.replaced ? 'is void' : 'was NOT voided'}.`,
+        );
+      }
+      if (r.sendError) bits.push(`Sending failed: ${r.sendError} — use Send on the new invoice.`);
+      if (r.voidError) bits.push(`Void ${inv.invoiceNumber} by hand: ${r.voidError}`);
+      if (r.outcome === 'deferred') bits.push('The mail server deferred the acknowledgement — it is most likely delivered.');
+      if (r.revenueError) bits.push(`Revenue record failed (${r.revenueError}) — add it in Accounting → Revenue.`);
+      if (r.driveError) bits.push(`Not filed to Drive (${r.driveError}) — press "File to Drive" on its row.`);
+      setNotice(bits.join(' '));
+      await reload();
+    });
+  }
 
   return (
     <div ref={ref} className="mx-4 sm:mx-6 my-4 rounded-lg border border-emerald-200 bg-emerald-50/30 scroll-mt-4">
@@ -208,6 +246,8 @@ const InvoicePanel = forwardRef<HTMLDivElement, Props>(function InvoicePanel(
                     onAct={act}
                     onRun={run}
                     nothingToBill={emptyScheduled.has(inv.id)}
+                    replacedBy={replacedBy.get(inv.id) ?? null}
+                    onReplace={() => void replace(inv)}
                   />
                 ))}
               </tbody>
@@ -318,6 +358,8 @@ function InvoiceRow({
   onAct,
   onRun,
   nothingToBill = false,
+  replacedBy = null,
+  onReplace,
 }: {
   inv: CorporateInvoice;
   today: string;
@@ -325,6 +367,9 @@ function InvoiceRow({
   busy: string | null;
   /** Scheduled, but no booked or planned night is left in its period. */
   nothingToBill?: boolean;
+  /** Number of the invoice that replaced this (void) one. */
+  replacedBy?: string | null;
+  onReplace: () => void;
   onAct: (inv: CorporateInvoice, action: InvoiceAction, extra?: Record<string, unknown>, confirmText?: string) => Promise<void>;
   onRun: (key: string, fn: () => Promise<void>) => Promise<void>;
 }) {
@@ -342,6 +387,8 @@ function InvoiceRow({
       <td className="py-2 pr-3 whitespace-nowrap">
         {inv.invoiceNumber ? <span className="font-mono text-xs">{inv.invoiceNumber}</span> : <span className="text-xs text-gray-400 italic">not issued yet</span>}
         <div className="text-[10px] text-gray-400">{inv.kind === 'monthly' ? 'monthly' : 'ad hoc'}</div>
+        {inv.billTo?.replaces && <div className="text-[10px] text-indigo-600">replaces {inv.billTo.replaces.invoiceNumber}</div>}
+        {replacedBy && <div className="text-[10px] text-indigo-600">replaced by {replacedBy}</div>}
       </td>
       <td className="py-2 pr-3 whitespace-nowrap">
         {periodText(inv)}
@@ -481,6 +528,14 @@ function InvoiceRow({
           {canEdit && (inv.status === 'issued' || inv.status === 'sent') && (
             <>
               <button
+                onClick={onReplace}
+                disabled={disabled}
+                title="Wrong amount? Issue a new invoice for the same nights, computed from Beds24 as it stands, with 'replaces this invoice' on it — emailed now; this one is voided"
+                className={`${btn} border-indigo-300 text-indigo-700 hover:bg-indigo-50`}
+              >
+                {busy === `replace:${inv.id}` ? 'Replacing…' : 'Replace'}
+              </button>
+              <button
                 onClick={() => {
                   const d = window.prompt(`Mark ${inv.invoiceNumber} as paid. Payment date (YYYY-MM-DD):`, today);
                   if (d !== null) void onAct(inv, 'markPaid', { paidAt: d.trim() || today });
@@ -523,11 +578,15 @@ function InvoiceRow({
 
 // ─── Shared preview bits ─────────────────────────────────────────────────────
 
-async function fetchPreviews(agreementId: string, ranges: { from: string; to: string }[]): Promise<{ previews: InvoicePreview[]; verified: boolean }> {
+async function fetchPreviews(
+  agreementId: string,
+  ranges: { from: string; to: string }[],
+  excludeInvoiceId?: string,
+): Promise<{ previews: InvoicePreview[]; verified: boolean }> {
   const res = await fetch('/api/corporate/invoices/preview', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ agreementId, ranges }),
+    body: JSON.stringify({ agreementId, ranges, excludeInvoiceId }),
   });
   const json = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(json.error ?? `HTTP ${res.status}`);

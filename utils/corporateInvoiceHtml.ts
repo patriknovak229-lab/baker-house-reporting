@@ -43,6 +43,12 @@ export function corporateSpdString(invoiceNumber: string, amountCzk: number): st
   return `SPD*1.0*ACC:${PAYMENT_IBAN}*AM:${amountCzk.toFixed(2)}*CC:CZK*VS:${variableSymbol(invoiceNumber)}*MSG:Baker House Apartments`;
 }
 
+/** "21. 12. 2026" — for a Czech sentence. */
+function czDate(ymd: string): string {
+  const [y, m, d] = ymd.slice(0, 10).split('-').map(Number);
+  return `${d}. ${m}. ${y}`;
+}
+
 export function buildCorporateInvoiceHTML(doc: CorporateInvoiceDoc): string {
   const nights = doc.lines.reduce((n, l) => n + l.nights, 0);
   const vs = variableSymbol(doc.invoiceNumber);
@@ -83,8 +89,14 @@ export function buildCorporateInvoiceHTML(doc: CorporateInvoiceDoc): string {
       const partOf = partial
         ? `<br/><span style="font-size:10px;color:#a3968a">část pobytu / part of stay ${offerDate(l.stayArrival)} – ${offerDate(l.stayDeparture)} (${l.stayNights} nocí / nights)</span>`
         : '';
+      const a = l.adjustment;
+      const balance = a
+        ? `<br/><span style="font-size:10px;color:${MID_BROWN}">${
+            a.amountCzk > 0 ? 'vč. doplatku / incl. balance' : 'po odečtu / less'
+          } ${formatCurrencyExact(Math.abs(a.amountCzk))}: celková cena pobytu / stay total ${formatCurrencyExact(l.stayPriceCzk)}, dříve vyfakturováno / invoiced before ${formatCurrencyExact(a.priorInvoicedCzk)} (${a.priorInvoiceNumbers.map(escapeHtml).join(', ')})</span>`
+        : '';
       return `<div style="display:grid;grid-template-columns:1fr auto auto auto;gap:8px;padding:6px 0;border-bottom:1px solid ${last ? '#EFEAE4' : '#f0ebe4'};font-size:13px">
-      <span>Ubytování / Accommodation — ${escapeHtml(offerRoomLabel(l.roomId))}<br/><span style="font-size:11px;color:${MID_BROWN}">${sub}</span>${partOf}</span>
+      <span>Ubytování / Accommodation — ${escapeHtml(offerRoomLabel(l.roomId))}<br/><span style="font-size:11px;color:${MID_BROWN}">${sub}</span>${partOf}${balance}</span>
       <span style="text-align:right;min-width:40px">${l.nights}</span>
       <span style="text-align:right;min-width:90px">${formatCurrencyExact(perNight)}</span>
       <span style="text-align:right;min-width:90px">${formatCurrencyExact(l.amountCzk)}</span>
@@ -93,6 +105,13 @@ export function buildCorporateInvoiceHTML(doc: CorporateInvoiceDoc): string {
     .join('');
 
   const b = doc.billTo;
+  const replacesBlock = b.replaces
+    ? `
+  <div style="margin:10px 20px 0;padding:8px 12px;border:1px solid ${GOLD};border-radius:6px;background:#fdf6ec;font-size:12px;color:${DARK_BROWN};line-height:1.5">
+    <b>Tato faktura nahrazuje fakturu č. ${escapeHtml(b.replaces.invoiceNumber)} ze dne ${czDate(b.replaces.issueDate)}, která se tímto ruší.</b> Původní fakturu prosím nehraďte.<br/>
+    <span style="color:${MID_BROWN}">This invoice replaces invoice ${escapeHtml(b.replaces.invoiceNumber)} of ${offerDate(b.replaces.issueDate)}, which is hereby cancelled. Please do not pay the original invoice.</span>
+  </div>`
+    : '';
   const paymentBlock = doc.payment
     ? `
   <div style="padding:12px 20px;border-top:1px solid #EFEAE4;display:flex;align-items:center;gap:16px;background:#fdfaf7">
@@ -155,6 +174,7 @@ export function buildCorporateInvoiceHTML(doc: CorporateInvoiceDoc): string {
     </div>
   </div>
 
+${replacesBlock}
   <div style="padding:12px 20px;border-bottom:1px solid #EFEAE4">
     <div style="color:${GOLD};font-weight:bold;font-size:10px;text-transform:uppercase;letter-spacing:1px;margin-bottom:5px">Odběratel / Customer</div>
     <div style="font-weight:bold;font-size:13px">${escapeHtml(b.companyName)}</div>

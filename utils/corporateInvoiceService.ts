@@ -26,7 +26,11 @@ import type { RevenueInvoice } from '@/types/revenueInvoice';
 import { buildReservationSet } from '@/utils/beds24Reservations';
 import { getAgreementDetail } from '@/data-access/corporate';
 import {
+  deleteScheduledInvoice,
   getInvoice,
+  insertInvoices,
+  listInvoicesForAgreement,
+  newInvoiceId,
   numberAndFreezeInvoice,
   updateInvoice,
   amountToDb,
@@ -36,10 +40,12 @@ import {
   buildInvoiceLines,
   missingBillingDetails,
   monthLabel,
+  priorInvoiceLines,
   type CorporateBillTo,
   type CorporateInvoice,
   type InvoicePreview,
   type InvoiceSourceStay,
+  type PriorInvoiceLine,
 } from '@/utils/corporateInvoice';
 import { addDays, nightsBetween } from '@/utils/corporateSchedule';
 import { formatStayDate, type AgreementDetail, type CorporateStay } from '@/utils/corporateShared';
@@ -73,12 +79,18 @@ function stayGuestName(stay: CorporateStay, agreement: AgreementDetail): string 
   );
 }
 
-/** What an invoice over `periodFrom` … `periodTo` (inclusive nights) would bill right now. */
+/**
+ * What an invoice over `periodFrom` … `periodTo` (inclusive nights) would bill
+ * right now. `prior` = lines of the agreement's other issued invoices, so a
+ * stay whose booking changed after earlier nights were invoiced is trued up
+ * (buildInvoiceLines).
+ */
 export function previewFromData(
   agreement: AgreementDetail,
   periodFrom: string,
   periodTo: string,
   reservations: Map<string, Reservation> | null,
+  prior: PriorInvoiceLine[] = [],
 ): InvoicePreview {
   const notes: string[] = [];
   const sources: InvoiceSourceStay[] = [];
@@ -141,7 +153,16 @@ export function previewFromData(
   }
 
   if (!reservations) notes.unshift('Beds24 could not be read — dates and prices come from the agreement, not the live bookings.');
-  const built = buildInvoiceLines(sources, periodFrom, periodTo);
+  const built = buildInvoiceLines(sources, periodFrom, periodTo, prior);
+  for (const l of built.lines) {
+    if (!l.adjustment) continue;
+    const czk = (n: number) => `${Math.round(n).toLocaleString('cs-CZ')} Kč`;
+    const a = l.adjustment;
+    notes.push(
+      `Stay ${l.seq}${l.reservationNumber ? ` (${l.reservationNumber})` : ''}: ${a.amountCzk > 0 ? '+' : '−'}${czk(Math.abs(a.amountCzk))} balance — ` +
+        `${a.priorInvoiceNumbers.join(', ')} billed ${czk(a.priorInvoicedCzk)} for its earlier nights, ${czk(a.priorDueCzk)} at today's price ${czk(l.stayPriceCzk)}.`,
+    );
+  }
   return { periodFrom, periodTo, ...built, notes, pending, verified: reservations !== null };
 }
 
@@ -152,9 +173,13 @@ export async function previewInvoice(
   periodFrom: string,
   periodTo: string,
   reservations?: Map<string, Reservation> | null,
+  opts: { excludeInvoiceIds?: string[] } = {},
 ): Promise<InvoicePreview> {
-  const res = reservations === undefined ? await loadReservationsByNumber() : reservations;
-  return previewFromData(agreement, periodFrom, periodTo, res);
+  const [res, invoices] = await Promise.all([
+    reservations === undefined ? loadReservationsByNumber() : Promise.resolve(reservations),
+    listInvoicesForAgreement(agreement.id),
+  ]);
+  return previewFromData(agreement, periodFrom, periodTo, res, priorInvoiceLines(invoices, opts.excludeInvoiceIds));
 }
 
 // ─── Issuing ─────────────────────────────────────────────────────────────────
@@ -186,7 +211,14 @@ export class InvoiceError extends Error {
  */
 export async function issueInvoice(
   invoiceId: string,
-  opts: { today: string; reservations?: Map<string, Reservation> | null; requireVerified?: boolean; requireBooked?: boolean },
+  opts: {
+    today: string;
+    reservations?: Map<string, Reservation> | null;
+    requireVerified?: boolean;
+    requireBooked?: boolean;
+    /** Printed on the document: this invoice replaces that one (see replaceInvoice). */
+    replaces?: CorporateBillTo['replaces'];
+  },
 ): Promise<{ invoice: CorporateInvoice; preview: InvoicePreview; revenueError: string | null }> {
   const inv = await getInvoice(invoiceId);
   if (!inv) throw new InvoiceError('Invoice not found', 404);
@@ -197,7 +229,10 @@ export async function issueInvoice(
   const missing = missingBillingDetails(agreement);
   if (missing.length > 0) throw new InvoiceError(`Billing details missing: ${missing.join(', ')}`);
 
-  const preview = await previewInvoice(agreement, inv.periodFrom, inv.periodTo, opts.reservations);
+  // The invoice being replaced bills the same nights — never a prior for its replacement.
+  const preview = await previewInvoice(agreement, inv.periodFrom, inv.periodTo, opts.reservations, {
+    excludeInvoiceIds: opts.replaces ? [opts.replaces.invoiceId] : [],
+  });
   if (opts.requireVerified && !preview.verified) throw new InvoiceError('Beds24 could not be read to verify the stays');
   if (opts.requireBooked && preview.pending.length > 0) {
     throw new InvoiceError(
@@ -211,7 +246,7 @@ export async function issueInvoice(
     issueDate: opts.today,
     amountCzk: amountToDb(preview.totalCzk),
     lines: preview.lines,
-    billTo: billToFromAgreement(agreement),
+    billTo: { ...billToFromAgreement(agreement), ...(opts.replaces ? { replaces: opts.replaces } : {}) },
   });
   if (!issued) throw new InvoiceError('Someone else issued this invoice a moment ago — reload', 409);
 
@@ -338,6 +373,79 @@ export async function voidInvoice(invoiceId: string): Promise<CorporateInvoice> 
   const updated = await updateInvoice(inv.id, { status: 'void' });
   if (!updated) throw new InvoiceError('Invoice not found', 404);
   return updated;
+}
+
+// ─── Replacing a wrong invoice ───────────────────────────────────────────────
+
+/**
+ * Replace an issued/sent, unpaid invoice with a new one over the same nights:
+ * the new invoice is issued today with a "replaces <number>" note on the
+ * document (billTo.replaces), THEN the old one is voided (number stays used,
+ * revenue record → mistake). The amount is computed fresh — live Beds24 and
+ * the true-up against the other issued invoices — so a wrong amount is
+ * corrected by fixing the booking (or the engine), never typed in.
+ *
+ * Order on purpose: if issuing fails nothing changed (the half-made row is
+ * removed); if voiding fails the new invoice stands and `voidError` says to
+ * void the old one by hand. Not emailed here — the route sends it.
+ */
+export async function replaceInvoice(
+  oldId: string,
+  opts: { today: string; dueDate?: string | null; createdBy: string },
+): Promise<{ invoice: CorporateInvoice; preview: InvoicePreview; revenueError: string | null; voided: CorporateInvoice | null; voidError: string | null }> {
+  const old = await getInvoice(oldId);
+  if (!old) throw new InvoiceError('Invoice not found', 404);
+  if (old.status === 'paid') throw new InvoiceError('A paid invoice cannot be replaced — undo "paid" first if that was a mistake');
+  if (!old.invoiceNumber || (old.status !== 'issued' && old.status !== 'sent')) {
+    throw new InvoiceError(`Only an issued or sent invoice can be replaced (this one is ${old.status})`);
+  }
+  const revenue = (await readAllRevenueInvoices()).find((r) => r.id === revenueIdFor(old.id));
+  if (revenue && (revenue.status === 'reconciled' || revenue.bankTransactionId)) {
+    throw new InvoiceError('This invoice is already matched to a bank payment in Accounting — unlink it there first');
+  }
+  // Keep the original due date while it is still ahead; otherwise a week from today.
+  const dueDate = opts.dueDate ?? (old.dueDate >= opts.today ? old.dueDate : addDays(opts.today, 7));
+  if (dueDate < opts.today) throw new InvoiceError('The due date cannot be before today');
+
+  const id = newInvoiceId();
+  await insertInvoices([
+    {
+      id,
+      agreementId: old.agreementId,
+      kind: old.kind,
+      status: 'scheduled',
+      periodFrom: old.periodFrom,
+      periodTo: old.periodTo,
+      billedMonth: old.billedMonth,
+      issueDate: opts.today,
+      dueDate,
+      dueRule: dueDate === old.dueDate ? old.dueRule : null,
+      includePaymentDetails: old.includePaymentDetails,
+      createdBy: opts.createdBy,
+    },
+  ]);
+  let issued: Awaited<ReturnType<typeof issueInvoice>>;
+  try {
+    // The whole point is the right amount: never fall back to the agreed figures.
+    issued = await issueInvoice(id, {
+      today: opts.today,
+      requireVerified: true,
+      replaces: { invoiceId: old.id, invoiceNumber: old.invoiceNumber, issueDate: old.issueDate },
+    });
+  } catch (err) {
+    await deleteScheduledInvoice(id).catch(() => {});
+    throw err;
+  }
+
+  let voided: CorporateInvoice | null = null;
+  let voidError: string | null = null;
+  try {
+    voided = await voidInvoice(old.id);
+  } catch (err) {
+    voidError = err instanceof Error ? err.message : String(err);
+    console.error(`[corporate-invoice] ${issued.invoice.invoiceNumber} issued, but voiding ${old.invoiceNumber} failed:`, err);
+  }
+  return { ...issued, voided, voidError };
 }
 
 /** Nights in the range — for labels. */
