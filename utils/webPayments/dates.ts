@@ -79,6 +79,16 @@ export function pragueDateOf(now: Date): string {
   return `${get('year')}-${get('month')}-${get('day')}`;
 }
 
+/** An admin's pick — "2026-12-25" + "08:00", Prague wall time — as an instant; null if malformed. */
+export function parsePragueDateTime(date: string, time: string): Date | null {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !/^\d{2}:\d{2}$/.test(time)) return null;
+  const [hour, minute] = time.split(':').map(Number);
+  if (hour > 23 || minute > 59) return null;
+  // A day that doesn't exist (31 Nov) would roll over to the next month: refuse it.
+  if (isoToUtcMs(date) == null || addDaysIso(date, 0) !== date) return null;
+  return pragueTimeToUtc(date, hour, minute);
+}
+
 export function nightsBetween(arrivalIso: string, departureIso: string): number | null {
   const a = isoToUtcMs(arrivalIso);
   const d = isoToUtcMs(departureIso);

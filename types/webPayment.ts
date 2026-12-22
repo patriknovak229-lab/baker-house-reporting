@@ -178,4 +178,6 @@ export type WebPaymentAction =
   | { action: 'set_no_auto_cancel'; value: boolean }
   | { action: 'mark_paid_other'; note: string }
   | { action: 'cancel_now' }
-  | { action: 'close'; reason: string };
+  | { action: 'close'; reason: string }
+  /** Move the next charge — Prague wall time, e.g. date "2026-12-25", time "08:00". */
+  | { action: 'reschedule'; date: string; time: string; note?: string };

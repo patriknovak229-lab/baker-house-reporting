@@ -4,7 +4,8 @@
  * Drawer card for a website booking paid later (utils/webPayments): what was
  * agreed, when the card is charged, what happened so far — and, for admins,
  * the buttons: Charge now, send / copy the pay link, change the agreed amount,
- * "don't auto-cancel", mark paid another way, cancel for non-payment, close.
+ * change schedule (move the next charge), "don't auto-cancel", mark paid
+ * another way, cancel for non-payment, close.
  *
  * Every button goes through POST /api/web-payments/<id>, which runs the same
  * claim → Stripe check → idempotent charge as the scheduled job, so nothing
@@ -43,9 +44,14 @@ const cap = (s: string | null) => (s ? s.charAt(0).toUpperCase() + s.slice(1) : 
 
 type Result = { ok: boolean; text: string };
 
-function describe(action: string, ok: boolean, body: { error?: string; detail?: { outcome?: string; code?: string; message?: string; reason?: string } | null }): Result {
+function describe(
+  action: string,
+  ok: boolean,
+  body: { error?: string; detail?: { outcome?: string; code?: string; message?: string; reason?: string; chargeAt?: string } | null },
+): Result {
   if (!ok) return { ok: false, text: body.error ?? "Failed" };
   const d = body.detail;
+  if (action === "reschedule" && d?.chargeAt) return { ok: true, text: `Rescheduled — the card is charged ${at(d.chargeAt)}.` };
   if (action !== "charge_now" || !d?.outcome) return { ok: true, text: "Done." };
   switch (d.outcome) {
     case "paid":
@@ -72,9 +78,13 @@ export function PayLaterPanel({ reservationNumber, canAct }: { reservationNumber
   const [events, setEvents] = useState<WebPaymentEvent[]>([]);
   const [busy, setBusy] = useState<string | null>(null);
   const [result, setResult] = useState<Result | null>(null);
-  const [form, setForm] = useState<null | "amount" | "paid_other" | "close">(null);
+  const [form, setForm] = useState<null | "amount" | "paid_other" | "close" | "reschedule">(null);
   const [amount, setAmount] = useState("");
   const [text, setText] = useState("");
+  // Change schedule: Prague wall time, sent as-is (the server converts it).
+  const [date, setDate] = useState("");
+  const [time, setTime] = useState("08:00");
+  const [minDate, setMinDate] = useState("");
 
   const load = useCallback(async () => {
     const res = await fetch(`/api/web-payments?reservation=${encodeURIComponent(reservationNumber)}`, { cache: "no-store" });
@@ -109,6 +119,8 @@ export function PayLaterPanel({ reservationNumber, canAct }: { reservationNumber
         setForm(null);
         setAmount("");
         setText("");
+        setDate("");
+        setTime("08:00");
       }
     } catch (err) {
       setResult({ ok: false, text: err instanceof Error ? err.message : "Request failed" });
@@ -228,6 +240,20 @@ export function PayLaterPanel({ reservationNumber, canAct }: { reservationNumber
             Change amount
           </button>
           <button
+            className={`${btn} bg-white border border-gray-200 text-gray-700 hover:bg-gray-50`}
+            disabled={disabled}
+            title="Move the next charge to another date and time (e.g. the guest asked to pay later)"
+            onClick={() => {
+              setForm(form === "reschedule" ? null : "reschedule");
+              setMinDate(new Intl.DateTimeFormat("sv-SE", { timeZone: "Europe/Prague" }).format(new Date()));
+              setDate("");
+              setTime("08:00");
+              setText("");
+            }}
+          >
+            Change schedule
+          </button>
+          <button
             className={`${btn} bg-white border ${s.noAutoCancel ? "border-amber-300 text-amber-800" : "border-gray-200 text-gray-700"} hover:bg-gray-50`}
             disabled={disabled}
             onClick={() => act({ action: "set_no_auto_cancel", value: !s.noAutoCancel })}
@@ -264,7 +290,78 @@ export function PayLaterPanel({ reservationNumber, canAct }: { reservationNumber
         </div>
       )}
 
-      {form && (
+      {form === "reschedule" && (
+        <div className="mx-3 mb-3 p-2.5 rounded-md bg-gray-50 border border-gray-200 space-y-2 text-xs">
+          <p className="text-gray-700">
+            {s.status === "scheduled"
+              ? `Moves the 1st charge (now ${at(s.attempt1At)}).`
+              : s.autoDeclines >= 2
+                ? "Declined twice — this gives one more attempt."
+                : `Moves the 2nd charge (now ${at(s.attempt2EffectiveAt)}).`}
+          </p>
+          <div className="flex flex-wrap items-end gap-2">
+            <label className="text-[11px] text-gray-600">
+              Date
+              <input
+                type="date"
+                min={minDate}
+                value={date}
+                onChange={(e) => setDate(e.target.value)}
+                className="block mt-0.5 rounded border border-gray-300 px-2 py-1 text-sm"
+              />
+            </label>
+            <label className="text-[11px] text-gray-600">
+              Time (Prague)
+              <input
+                type="time"
+                value={time}
+                onChange={(e) => setTime(e.target.value)}
+                className="block mt-0.5 rounded border border-gray-300 px-2 py-1 text-sm"
+              />
+            </label>
+          </div>
+          {date && date > s.deadlineDate && (
+            <p className="text-amber-800">
+              ⚠ After free cancellation (until 23:59 on {formatDateLong(s.deadlineDate, "en")}). If this charge is declined,
+              nothing is cancelled automatically — you decide.
+            </p>
+          )}
+          {date && date <= s.deadlineDate && (
+            <p className="text-gray-600">
+              {s.status === "scheduled"
+                ? "If it is declined, the guest gets the “payment failed” email and the 2nd attempt runs the next day at 16:00."
+                : s.noAutoCancel
+                  ? "If it is declined, you decide (“Don't auto-cancel” is on)."
+                  : "If it is declined, the booking is cancelled for non-payment (auto mode)."}
+            </p>
+          )}
+          {date && date >= s.arrival && (
+            <p className="text-amber-800">⚠ That is on or after arrival ({formatDateLong(s.arrival, "en")}).</p>
+          )}
+          <input
+            type="text"
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            className="w-full rounded border border-gray-300 px-2 py-1 text-sm"
+            placeholder="Note (optional), e.g. guest asked to pay on 25 Dec"
+          />
+          <p className="text-gray-500">The guest is not emailed about the new date — let them know yourself.</p>
+          <button
+            className={`${btn} bg-indigo-600 hover:bg-indigo-700 text-white`}
+            disabled={disabled || !date || !time}
+            onClick={() =>
+              void act(
+                { action: "reschedule", date, time, note: text },
+                `Move the charge of ${formatCzk(s.amountMinor)} to ${formatDateLong(date, "en")} at ${time} (Prague time)?`,
+              )
+            }
+          >
+            Save new date
+          </button>
+        </div>
+      )}
+
+      {form && form !== "reschedule" && (
         <div className="mx-3 mb-3 p-2.5 rounded-md bg-gray-50 border border-gray-200 space-y-2">
           {form === "amount" && (
             <input
@@ -310,7 +407,9 @@ export function PayLaterPanel({ reservationNumber, canAct }: { reservationNumber
               <li key={e.id} className="text-gray-600">
                 <span className="text-gray-400">{at(e.at)}</span> · {e.type}
                 {typeof e.data.code === "string" ? ` (${e.data.code})` : ""}
-                {typeof e.data.kind === "string" ? ` (${e.data.kind})` : ""} · <span className="text-gray-400">{e.actor}</span>
+                {typeof e.data.kind === "string" ? ` (${e.data.kind})` : ""}
+                {e.type === "rescheduled" && typeof e.data.to === "string" ? ` → ${at(e.data.to)}` : ""}
+                {typeof e.data.note === "string" ? ` · “${e.data.note}”` : ""} · <span className="text-gray-400">{e.actor}</span>
               </li>
             ))}
           </ul>

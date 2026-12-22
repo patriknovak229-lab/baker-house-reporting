@@ -214,7 +214,7 @@ describe('the timeline (auto mode)', () => {
     expect(summary.waitingForAdmin).toBe(1);
     expect((await row(id)).status).toBe('failed');
     expect(h.beds24.calls.some((c) => c.op === 'cancel')).toBe(false);
-    expect(h.tasks.get('BH-95000001')!.map((t) => t.id)).toContain('paylater-decide');
+    expect(h.tasks.get('BH-95000001')!.map((t) => t.id)).toContain('paylater-decide-2');
   });
 
   it('never cancels automatically after free cancellation ended', async () => {

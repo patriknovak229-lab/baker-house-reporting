@@ -48,12 +48,12 @@ import type {
 } from '@/types/webPayment';
 import { OPEN_WEB_PAYMENT_STATUSES } from '@/types/webPayment';
 import { renderPayLaterEmail, type PayLaterEmailVars } from '@/utils/emailTemplates/payLater';
-import { effectiveAttempt2At, formatCzk, payLaterSchedule, pragueDateOf, withinFreeCancellation } from './dates';
+import { effectiveAttempt2At, formatCzk, parsePragueDateTime, payLaterSchedule, pragueDateOf, withinFreeCancellation } from './dates';
 import { classifyChargeError, declineReason, type ChargeFailure } from './declines';
 import type { Beds24Row, PayLaterIo, PaymentIntentLite } from './io';
 import { msg, task } from './messages';
 import type { WhenClause } from './repo';
-import { attempt2DueAt, dueStep, depositsFor, retryBackoffMs, type BackoffKind } from './rules';
+import { attempt2DueAt, dueSince, dueStep, depositsFor, reschedulePlan, retryBackoffMs, type BackoffKind } from './rules';
 
 export const LOCK_STALE_MS = 10 * 60_000;
 /** An unanswered attempt Stripe shows no PaymentIntent for after this long never charged: re-key it. */
@@ -626,6 +626,8 @@ export type ChargeOutcome =
   | { outcome: 'blocked'; reason: string }
   | { outcome: 'busy' }
   | { outcome: 'not_chargeable'; status: WebPaymentStatus }
+  /** A scheduled run found, once it held the claim, that the charge is no longer due (rescheduled meanwhile). */
+  | { outcome: 'not_due' }
   | { outcome: 'not_found' };
 
 export async function chargeSchedule(
@@ -643,6 +645,12 @@ export async function chargeSchedule(
     return { outcome: 'busy' };
   }
   try {
+    // The job decided this charge was due from what it read before claiming; an admin
+    // may have moved it since ("Change schedule"). Ask again on the claimed row.
+    if (trigger === 'auto1' || trigger === 'auto2') {
+      const expected = trigger === 'auto1' ? 'attempt1' : 'attempt2';
+      if (dueStep(row, io.now(), 'auto') !== expected) return { outcome: 'not_due' };
+    }
     return await chargeClaimed(io, row, token, trigger, actor);
   } finally {
     await io.repo.release(scheduleId, token).catch(() => {});
@@ -1384,6 +1392,32 @@ export async function applyAdminAction(
                 : `Not cancelled (${r.outcome})`;
       return { ok: false, status: 409, error: why };
     }
+    case 'reschedule': {
+      const at = parsePragueDateTime(String(action.date ?? ''), String(action.time ?? ''));
+      if (!at) return { ok: false, status: 400, error: 'Pick a valid date and time' };
+      const now = io.now();
+      if (at.getTime() < now.getTime() + 5 * 60_000) return { ok: false, status: 400, error: 'Pick a time in the future' };
+      if (at.getTime() > now.getTime() + 400 * 86_400_000) return { ok: false, status: 400, error: 'That is more than a year away' };
+      const plan = reschedulePlan(row, at, now);
+      if (!plan) return { ok: false, status: 409, error: `The booking is ${row.status} — there is no charge to move` };
+      const from = plan.step === 'attempt1' ? row.attempt1At : attempt2DueAt(row).toISOString();
+      // Not while a charge runs, and not if a run changed the status since we read it.
+      const updated = await io.repo.patch(scheduleId, plan.patch, { statusIn: [row.status], lockFreeBefore: staleBefore(io) });
+      if (!updated) return { ok: false, status: 409, error: 'A charge is running or the schedule just changed — try again' };
+      const note = String(action.note ?? '').trim().slice(0, 300);
+      await io.repo.addEvent(scheduleId, 'rescheduled', adminEmail, {
+        step: plan.step,
+        from,
+        to: plan.effectiveAt.toISOString(),
+        ...(row.autoDeclines !== updated.autoDeclines ? { declinesReset: row.autoDeclines } : {}),
+        ...(note ? { note } : {}),
+      });
+      // Those tasks name the old time; a new decline or due charge raises fresh ones.
+      for (const prefix of ['paylater-declined', 'paylater-decide', 'paylater-due-']) {
+        await io.resolveTasks(row.reservationNumber, prefix).catch((err) => console.error('[web-payments] resolve tasks:', err));
+      }
+      return { ok: true, detail: { step: plan.step, chargeAt: plan.effectiveAt.toISOString() } };
+    }
     case 'close': {
       const reason = String(action.reason ?? '').trim();
       if (!reason) return { ok: false, status: 400, error: 'A reason is required' };
@@ -1560,8 +1594,10 @@ async function runDueStep(io: PayLaterIo, s: WebPaymentSchedule, mode: WebPaymen
   if (step === 'attempt1' || step === 'attempt2') {
     if (mode === 'manual') {
       summary.waitingForAdmin++;
-      await alertOnce(io, s, `due-${step}`, msg.dueManual(s, step));
-      const tk = task.dueManual(step);
+      // Keyed by the due time: a rescheduled charge that falls due again alerts again.
+      const dueAt = dueSince(s, step) ?? io.now();
+      await alertOnce(io, s, `due-${step}-${dueAt.toISOString()}`, msg.dueManual(s, step));
+      const tk = task.dueManual(step, dueAt);
       await io.addTask(s.reservationNumber, tk.id, tk.text);
       return;
     }
@@ -1595,8 +1631,9 @@ async function runDueStep(io: PayLaterIo, s: WebPaymentSchedule, mode: WebPaymen
         : !withinFreeCancellation(s.deadlineDate, io.now())
           ? 'free cancellation is over'
           : 'not allowed';
-  await alertOnce(io, s, 'decide', msg.decide(s, why));
-  const tk = task.decide(why);
+  // Keyed by the attempt: after "Change schedule" gave one more try, a new decline alerts again.
+  await alertOnce(io, s, `decide-${s.attemptCount}`, msg.decide(s, why));
+  const tk = task.decide(why, s.attemptCount);
   await io.addTask(s.reservationNumber, tk.id, tk.text);
 }
 

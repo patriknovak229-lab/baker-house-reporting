@@ -9,6 +9,7 @@
  *     | { action: 'mark_paid_other', note }
  *     | { action: 'cancel_now' }
  *     | { action: 'close', reason }
+ *     | { action: 'reschedule', date: 'YYYY-MM-DD', time: 'HH:MM', note? }  (Prague time; moves the next charge)
  *
  * "Charge now" runs the same claim → Stripe check → link expiry → idempotent
  * charge as the scheduled job, so a click can never double-charge.
@@ -24,7 +25,7 @@ export const maxDuration = 60;
 
 type Ctx = { params: Promise<{ id: string }> };
 
-const ACTIONS = new Set(['charge_now', 'send_link', 'set_amount', 'set_no_auto_cancel', 'mark_paid_other', 'cancel_now', 'close']);
+const ACTIONS = new Set(['charge_now', 'send_link', 'set_amount', 'set_no_auto_cancel', 'mark_paid_other', 'cancel_now', 'close', 'reschedule']);
 
 export async function POST(req: NextRequest, ctx: Ctx) {
   const guard = await requireAccess('payLater', 'change');

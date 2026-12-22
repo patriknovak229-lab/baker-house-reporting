@@ -70,12 +70,14 @@ export const task = {
     id: 'paylater-declined',
     text: `Pay later: the card was declined (${code}). The guest was emailed the pay link; the 2nd attempt runs ${formatPragueDateTime(payBy, 'cs')}. Consider phoning the guest.`,
   }),
-  decide: (why: string) => ({
-    id: 'paylater-decide',
-    text: `Pay later: declined twice and NOT cancelled automatically (${why}). In the drawer: Charge now, send the link, or Cancel booking.`,
+  // Ids carry the attempt / due time: tasks are one per id, ever, and after
+  // "Change schedule" the same situation can come round again.
+  decide: (why: string, attempt: number) => ({
+    id: `paylater-decide-${attempt}`,
+    text: `Pay later: declined twice and NOT cancelled automatically (${why}). In the drawer: Charge now, Change schedule, send the link, or Cancel booking.`,
   }),
-  dueManual: (step: string) => ({
-    id: `paylater-due-${step}`,
+  dueManual: (step: string, dueAt: Date) => ({
+    id: `paylater-due-${step}-${dueAt.toISOString()}`,
     text: `Pay later: the charge is due (manual mode). Use Charge now in the drawer.`,
   }),
   // One task per Beds24 amount: a NEW difference gets a fresh task even if an

@@ -3,7 +3,16 @@
  * job (engine.ts) and the watchdog both ask these questions.
  */
 import type { WebPaymentMode, WebPaymentSchedule } from '@/types/webPayment';
-import { effectiveAttempt2At, withinFreeCancellation } from './dates';
+import {
+  addDaysIso,
+  ATTEMPT2_HOUR,
+  effectiveAttempt2At,
+  pragueDateOf,
+  pragueTimeToUtc,
+  REMINDER_HOUR,
+  REMINDER_MIN_LEAD_MS,
+  withinFreeCancellation,
+} from './dates';
 
 export type ScheduleCore = Pick<
   WebPaymentSchedule,
@@ -86,6 +95,57 @@ export function dueStep(s: ScheduleCore, now: Date, mode: WebPaymentMode): DueSt
     }
     if (!canAutoCancel(s, now, mode)) return 'decide';
     return backedOff(s, now) ? null : 'cancel';
+  }
+  return null;
+}
+
+export interface ReschedulePlan {
+  /** Which charge moves. */
+  step: 'attempt1' | 'attempt2';
+  patch: Partial<Pick<WebPaymentSchedule, 'attempt1At' | 'attempt2At' | 'reminderAt' | 'autoDeclines'>>;
+  /** When it will really run (the 20-hour gap after a decline can push it later). */
+  effectiveAt: Date;
+}
+
+/**
+ * An admin's "Change schedule" (Patrik, 22 Dec 2026: the guest asked to be
+ * charged on 25 Dec after the 1st decline). The NEXT charge moves to `at`:
+ *  - nothing declined yet → the 1st charge. The 2nd keeps its pattern (the
+ *    next day, 16:00) and the reminder is planned again 3 days before at
+ *    09:00, unless it already went out or would come in under 24 h.
+ *  - after a decline → the 2nd charge. After two declines (an admin was asked
+ *    to decide) it is ONE more attempt: back to a single decline.
+ * What follows a decline is the usual rule: inside free cancellation in auto
+ * mode the booking is cancelled, otherwise an admin decides. The guest still
+ * gets at least 20 h after being told of a decline (`effectiveAt`).
+ * Null when the schedule is not open (paid, cancelled, closed).
+ */
+export function reschedulePlan(s: ScheduleCore, at: Date, now: Date): ReschedulePlan | null {
+  if (s.status === 'scheduled') {
+    const day = pragueDateOf(at);
+    const reminder = pragueTimeToUtc(addDaysIso(day, -3), REMINDER_HOUR);
+    const reminderAt = s.emails.reminder
+      ? s.reminderAt
+      : reminder.getTime() - now.getTime() < REMINDER_MIN_LEAD_MS
+        ? null
+        : reminder.toISOString();
+    return {
+      step: 'attempt1',
+      patch: {
+        attempt1At: at.toISOString(),
+        attempt2At: pragueTimeToUtc(addDaysIso(day, 1), ATTEMPT2_HOUR).toISOString(),
+        reminderAt,
+      },
+      effectiveAt: at,
+    };
+  }
+  if (s.status === 'failed') {
+    const next = { ...s, attempt2At: at.toISOString(), autoDeclines: Math.min(s.autoDeclines, 1) };
+    return {
+      step: 'attempt2',
+      patch: { attempt2At: next.attempt2At, autoDeclines: next.autoDeclines },
+      effectiveAt: attempt2DueAt(next),
+    };
   }
   return null;
 }
