@@ -66,6 +66,7 @@ import { draftAutoReply } from '@/utils/messageAutoReplyDrafter';
 import { isInvoiceRequest } from '@/utils/invoiceRequestParser';
 import {
   extractInvoiceFields,
+  enrichFieldsFromAres,
   mergeInvoiceFields,
   missingMandatoryFields,
   sanitizeInvoiceEmail,
@@ -2220,8 +2221,9 @@ async function handleNewInvoiceRequest(args: NewRequestArgs): Promise<boolean> {
   const { redis, bookingId, messageId, messageText, language, allRequests } = args;
   const reservationNumber = `BH-${bookingId}`;
 
-  // Extract whatever the guest provided in the initial message.
-  const extracted = await extractInvoiceFields(messageText);
+  // Extract whatever the guest provided in the initial message, then let the
+  // business register fill in the identity an IČO implies.
+  const extracted = await enrichFieldsFromAres(await extractInvoiceFields(messageText));
   // Same message also asks about non-billing things → no canned reply; the
   // operator answers, and we surface the whole message to them.
   const hasOther = extracted.hasOtherRequests;
@@ -2351,7 +2353,9 @@ async function handleInvoiceFollowUp(args: FollowUpArgs): Promise<boolean> {
     email: request.email,
     hasOtherRequests: false,
   };
-  const merged = mergeInvoiceFields(prior, extracted);
+  // Enrich AFTER merging: the IČO may have arrived in an earlier message than
+  // the one we just read, and the register answers either way.
+  const merged = await enrichFieldsFromAres(mergeInvoiceFields(prior, extracted));
   const missing = missingMandatoryFields(merged);
 
   const updatedRequest: InvoiceRequest = {
@@ -2647,7 +2651,30 @@ async function sendDueInvoiceReminders(redis: Redis): Promise<void> {
   // call the running copy AND mirror the completion into it — otherwise the
   // reminder pass's own write at the end would revert what it just completed.
   let updated = [...all];
-  const stuck = all.filter(
+
+  // ── 0. Top up stored requests from the business register ──
+  // A request holding an IČO but no company name is one lookup from complete,
+  // and by the time it is stuck its ask quota is usually long spent — so there
+  // is nothing left to rescue it. Doing this before the completeness check
+  // means the self-heal below picks it up on the same pass.
+  let enrichedCount = 0;
+  for (const r of all) {
+    if (r.status !== 'awaiting-info' || !r.ico || r.companyName) continue;
+    const enriched = await enrichFieldsFromAres(requestFields(r));
+    if (!enriched.companyName) continue;
+    enrichedCount += 1;
+    updated = replaceOrAppendInvoiceRequest(updated, {
+      ...r,
+      companyName: enriched.companyName,
+      companyAddress: enriched.companyAddress,
+      dic: enriched.dic,
+    });
+    console.log(
+      `[invoice flow] ${r.reservationNumber}: company name resolved from IČO ${r.ico} — "${enriched.companyName}"`,
+    );
+  }
+
+  const stuck = updated.filter(
     (r) => r.status === 'awaiting-info' && missingMandatoryFields(requestFields(r)).length === 0,
   );
   for (const r of stuck) {
@@ -2662,6 +2689,7 @@ async function sendDueInvoiceReminders(redis: Redis): Promise<void> {
       language: '',
       allRequests: updated,
     });
+
     updated = replaceOrAppendInvoiceRequest(updated, completed);
     console.log(
       `[invoice flow] ${r.reservationNumber}: stranded awaiting-info had all fields — auto-completed`,
@@ -2677,7 +2705,7 @@ async function sendDueInvoiceReminders(redis: Redis): Promise<void> {
       now - new Date(r.lastAskedAt).getTime() >= INVOICE_REMINDER_AFTER_MS,
   );
   if (due.length === 0) {
-    if (stuck.length > 0) await persistInvoiceRequests(updated);
+    if (stuck.length > 0 || enrichedCount > 0) await persistInvoiceRequests(updated);
     return;
   }
 

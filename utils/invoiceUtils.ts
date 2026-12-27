@@ -48,6 +48,28 @@ export function missingInvoiceFields(
 }
 
 /**
+ * What to actually ASK the guest for, which is not the same as what is missing.
+ *
+ * While we have no company identifier yet, we do not ask for the company name:
+ * a Czech IČO resolves to the registered name through ARES, so asking for both
+ * spends the guest's patience on a field we are about to look up — and the
+ * registered name is the better one for a tax document anyway.
+ *
+ * If the identifier that comes back turns out to be a foreign VAT number that
+ * ARES cannot resolve, the name is still missing on the next pass and gets
+ * asked for then. No extra state: it falls out of asking for whatever is
+ * missing at the time.
+ */
+export function invoiceFieldsToAskFor(
+  missing: InvoiceMandatoryField[],
+): InvoiceMandatoryField[] {
+  if (missing.includes("companyId") && missing.includes("companyName")) {
+    return missing.filter((f) => f !== "companyName");
+  }
+  return missing;
+}
+
+/**
  * Where a dismissed invoice request belongs if the operator undoes the
  * dismissal. Derived from the stored fields rather than remembered, so there's
  * no extra column to migrate and no chance of restoring a status the data no

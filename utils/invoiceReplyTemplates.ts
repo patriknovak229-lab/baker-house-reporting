@@ -13,7 +13,7 @@
 
 import { translateText } from '@/utils/googleTranslate';
 import { formalGreeting } from '@/utils/greeting';
-import type { InvoiceMandatoryField } from '@/utils/invoiceUtils';
+import { invoiceFieldsToAskFor, type InvoiceMandatoryField } from '@/utils/invoiceUtils';
 import type { InvoiceConfirmationKind } from '@/utils/invoiceAutoSendRules';
 
 const SIGN_OFF = '\n\n— Zuzana';
@@ -32,7 +32,11 @@ export async function renderMissingFieldsReply(
   missing: InvoiceMandatory[],
   language: string,
 ): Promise<string> {
-  const bullets = missing.map((f) => `• ${labelForField(f)}`).join('\n');
+  // Not every missing field is worth asking for — a company name usually
+  // arrives with the IČO, via the register.
+  const bullets = invoiceFieldsToAskFor(missing)
+    .map((f) => `• ${labelForField(f)}`)
+    .join('\n');
 
   // Build EN template — the guest's name goes in inline before
   // translation so it flows naturally in the translated sentence.

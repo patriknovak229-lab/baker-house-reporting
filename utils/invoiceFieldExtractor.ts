@@ -17,6 +17,7 @@
 
 import Anthropic from '@anthropic-ai/sdk';
 import { missingInvoiceFields, type InvoiceMandatoryField } from '@/utils/invoiceUtils';
+import { lookupCompanyByIco } from '@/utils/aresLookup';
 
 export interface ExtractedInvoiceFields {
   companyName: string | null;
@@ -122,6 +123,48 @@ export function backfillEmailFromText(
     if (email) return { ...fields, email };
   }
   return fields;
+}
+
+/**
+ * Fill the company's identity from the Czech business register when we hold an
+ * IČO. Run after extraction and merging, before deciding whether a request is
+ * complete.
+ *
+ * ARES WINS over whatever the guest typed for name, address and DIČ. The IČO is
+ * the entity's identifier, and the register's version is the one a Czech tax
+ * document is supposed to carry — guests type trading names, abbreviations and
+ * names mangled by Booking.com's URL stripping. What the guest wrote survives
+ * only where the register has nothing (and as the fallback when ARES is
+ * unreachable, since a failed lookup returns the fields untouched).
+ *
+ * No-ops without an IČO, which is every foreign customer: they are identified
+ * by a VAT number ARES does not carry, so their details stay as extracted.
+ */
+export async function enrichFieldsFromAres(
+  fields: ExtractedInvoiceFields,
+): Promise<ExtractedInvoiceFields> {
+  if (!fields.ico) return fields;
+
+  const company = await lookupCompanyByIco(fields.ico);
+  if (!company) return fields;
+
+  if (company.dissolvedOn) {
+    console.warn(
+      `[invoiceFieldExtractor] IČO ${fields.ico} (${company.companyName}) was dissolved on ${company.dissolvedOn} — invoicing it anyway, operator should check`,
+    );
+  }
+  if (fields.companyName && fields.companyName !== company.companyName) {
+    console.log(
+      `[invoiceFieldExtractor] IČO ${fields.ico}: using registered name "${company.companyName}" over "${fields.companyName}" as given`,
+    );
+  }
+
+  return {
+    ...fields,
+    companyName: company.companyName,
+    companyAddress: company.companyAddress ?? fields.companyAddress,
+    dic: company.dic ?? fields.dic,
+  };
 }
 
 /**
