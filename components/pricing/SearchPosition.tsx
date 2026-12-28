@@ -14,6 +14,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Card, Empty, czk, pct } from '@/components/analytics/kit';
 import { PARITY_UNITS } from '@/data/parityConfig';
 import PriceCutDialog, { type PriceCutPrefill } from '@/components/pricing/PriceCutDialog';
+import { CutBadge, cutKey, usePriceCuts } from '@/components/pricing/priceCuts';
 import { searchBookmarkletHref } from '@/utils/searchBookmarklet';
 import {
   ABOVE_MEDIAN_SHARE,
@@ -109,6 +110,7 @@ export default function SearchPosition() {
   const [error, setError] = useState<string | null>(null);
   const [onlyOver, setOnlyOver] = useState(false);
   const [dialog, setDialog] = useState<PriceCutPrefill | null>(null);
+  const cuts = usePriceCuts();
 
   const load = useCallback(() => {
     fetch('/api/pricing/search')
@@ -208,6 +210,14 @@ export default function SearchPosition() {
                     const verdict = s ? VERDICT[s.verdict] : null;
                     const rankDelta = s?.ourRank != null && prev?.ourRank != null ? prev.ourRank - s.ourRank : null;
                     const over = s?.verdict === 'overpriced' || s?.verdict === 'above-median';
+                    // Cuts in force on this stay's nights, for the units that can sell it.
+                    const stayCuts = r.openUnits.flatMap((unitId) =>
+                      Array.from({ length: r.nights }, (_, i) => cuts.get(cutKey(unitId, addDays(r.checkIn, i)))).filter(
+                        (c): c is NonNullable<typeof c> => !!c,
+                      ),
+                    );
+                    const lastCutAt = stayCuts.reduce((m, c) => (c.createdAt > m ? c.createdAt : m), '');
+                    const capturedBeforeCut = !!r.latest && !!lastCutAt && r.latest.capturedAt < lastCutAt;
                     return (
                       <tr key={`${r.checkIn}|${r.nights}|${r.adults}`} className={s?.verdict === 'overpriced' ? 'bg-rose-50/40' : ''}>
                         <td className="px-3 py-2 whitespace-nowrap text-gray-800">
@@ -223,6 +233,16 @@ export default function SearchPosition() {
                             </span>
                           ) : (
                             r.openUnits.map(unitLabel).join(', ')
+                          )}
+                          {stayCuts.length > 0 && (
+                            <span className="mt-1 flex flex-wrap gap-1">
+                              {stayCuts.map((c) => (
+                                <span key={cutKey(c.unitId, c.date)} className="inline-flex items-center gap-1">
+                                  <CutBadge cut={c} unitLabel={unitLabel(c.unitId)} />
+                                  <span className="text-[10px] text-gray-500">{fmtDate(c.date).replace(/^\w+ /, '')}</span>
+                                </span>
+                              ))}
+                            </span>
                           )}
                         </td>
                         <td className="px-3 py-2 text-right tabular-nums whitespace-nowrap">
@@ -260,6 +280,11 @@ export default function SearchPosition() {
                         </td>
                         <td className="px-3 py-2 text-xs text-gray-500 whitespace-nowrap">
                           {r.latest ? fmtAge(r.latest.capturedAt) : '—'}
+                          {capturedBeforeCut && (
+                            <span className="block text-[10px] font-medium text-amber-700" title="This search was captured before the price cut — search again to see the new position">
+                              before the cut — search again
+                            </span>
+                          )}
                         </td>
                         <td className="px-3 py-2 text-right whitespace-nowrap">
                           <a href={r.bookingUrl} target="_blank" rel="noopener noreferrer" className="text-xs text-blue-700 hover:underline">

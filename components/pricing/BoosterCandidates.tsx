@@ -13,6 +13,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { Card, Empty, czk, pct } from '@/components/analytics/kit';
 import { PARITY_UNITS } from '@/data/parityConfig';
 import PriceCutDialog, { type PriceCutPrefill } from '@/components/pricing/PriceCutDialog';
+import { CutBadge, cutKey, usePriceCuts } from '@/components/pricing/priceCuts';
 import {
   BOOST_LEVELS,
   type BoostedFlag,
@@ -170,6 +171,7 @@ export default function BoosterCandidates() {
   /** Ticks saved in this session, overlaid on the loaded data. */
   const [flagOverrides, setFlagOverrides] = useState<Record<string, BoostedFlag | null>>({});
   const [cut, setCut] = useState<PriceCutPrefill | null>(null);
+  const cuts = usePriceCuts();
 
   useEffect(() => {
     let cancelled = false;
@@ -347,6 +349,9 @@ export default function BoosterCandidates() {
                               {u.openRooms}/{u.capacity}
                             </span>
                             <span className="opacity-75">· {u.sellChance === null ? '—' : pct(u.sellChance)}</span>
+                            {cuts.get(cutKey(u.unitId, d.date)) && (
+                              <CutBadge cut={cuts.get(cutKey(u.unitId, d.date))!} unitLabel={u.label} compact />
+                            )}
                           </span>
                         ))}
                       </div>

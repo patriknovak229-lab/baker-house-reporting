@@ -25,6 +25,8 @@ import { PARITY_UNITS } from '@/data/parityConfig';
 import BoosterCandidates from '@/components/pricing/BoosterCandidates';
 import SearchPosition from '@/components/pricing/SearchPosition';
 import PriceAdjustmentsCard from '@/components/pricing/PriceAdjustmentsCard';
+import { CutBadge, cutKey, usePriceCuts } from '@/components/pricing/priceCuts';
+import type { ActiveCut } from '@/utils/priceCut';
 
 // ── Demand styling ────────────────────────────────────────────────────────────
 
@@ -210,7 +212,7 @@ function MonthGrid({
 
 // ── Hot dates table ───────────────────────────────────────────────────────────
 
-function UnitPriceCell({ day }: { day: RadarDay | undefined }) {
+function UnitPriceCell({ day, cut }: { day: RadarDay | undefined; cut?: ActiveCut }) {
   if (!day) return <td className="px-3 py-2 text-right text-gray-300">—</td>;
   if (day.unavailable || day.livePrice === null) {
     return (
@@ -245,6 +247,11 @@ function UnitPriceCell({ day }: { day: RadarDay | undefined }) {
           {pos.label}
         </span>
       )}
+      {cut && (
+        <span className="mt-0.5 flex justify-end">
+          <CutBadge cut={cut} />
+        </span>
+      )}
     </td>
   );
 }
@@ -256,6 +263,7 @@ export default function RadarView() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [horizon, setHorizon] = useState<60 | 120 | 365>(60);
+  const cuts = usePriceCuts();
   const [highOnly, setHighOnly] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [refreshNote, setRefreshNote] = useState<string | null>(null);
@@ -563,7 +571,11 @@ export default function RadarView() {
                         {d.marketOccupancy !== null ? pct(d.marketOccupancy) : '—'}
                       </td>
                       {orderedUnits.map((u) => (
-                        <UnitPriceCell key={u.unitId} day={dayByUnit.get(u.unitId)?.get(d.date)} />
+                        <UnitPriceCell
+                          key={u.unitId}
+                          day={dayByUnit.get(u.unitId)?.get(d.date)}
+                          cut={cuts.get(cutKey(u.unitId, d.date))}
+                        />
                       ))}
                     </tr>
                   );

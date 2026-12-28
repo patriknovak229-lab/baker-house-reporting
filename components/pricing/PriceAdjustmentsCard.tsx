@@ -76,7 +76,7 @@ export default function PriceAdjustmentsCard() {
       setNotice(
         `${row.unitLabel} ${fmtDate(row.date)}: override ${step?.overrides ?? '?'} · reprice ${step?.refresh ?? '?'} · Sync Now ${step?.push ?? '?'}${step?.message ? ` — ${step.message}` : ''}`,
       );
-      load();
+      window.dispatchEvent(new Event(PRICE_ADJUSTED_EVENT)); // reloads this card and every cut marker
     } catch (err) {
       setNotice(`Not removed: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
@@ -103,7 +103,7 @@ export default function PriceAdjustmentsCard() {
           ? `All ${rows.length} night(s) are live in Beds24.`
           : `${ok} of ${rows.length} night(s) live in Beds24${push ? ` · PriceLabs Sync Now: ${push}` : ''}. PriceLabs sometimes queues a Sync Now for a while — check again later.`,
       );
-      load();
+      window.dispatchEvent(new Event(PRICE_ADJUSTED_EVENT));
     } catch (err) {
       setNotice(`Could not check: ${err instanceof Error ? err.message : String(err)}`);
     } finally {

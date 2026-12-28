@@ -39,6 +39,7 @@ import {
   nightEconomics,
   priceMatches,
   targetPrice,
+  type ActiveCut,
   type ActiveOverrideRow,
   type AdjustmentLogRow,
   type AdjustmentsResponse,
@@ -533,4 +534,50 @@ export async function readAdjustments(): Promise<AdjustmentsResponse> {
   ]);
 
   return { active, log: log.map(toLogRow), budget, errors, generatedAt: new Date().toISOString() };
+}
+
+// ── Cuts in force (for the markers on the Radar tables) ───────────────────────
+
+/**
+ * The app's cuts still in force from today on: the LATEST app action per
+ * apartment-night, kept when it is a cut that did not fail. A Postgres read
+ * only (no PriceLabs call), so every Radar table can show it on load. An
+ * override removed by hand in PriceLabs stays marked until the night passes —
+ * "Set in PriceLabs now" on the price-cuts card is the live truth.
+ */
+export async function readActiveCuts(): Promise<ActiveCut[]> {
+  const today = pragueToday();
+  const rows = await db.execute<{
+    unit_id: string;
+    stay_date: string;
+    action: string;
+    mode: string | null;
+    value: string | null;
+    price_before: string | null;
+    price_target: string | null;
+    price_after: string | null;
+    status: string;
+    created_at: Date | string;
+    created_by: string | null;
+  }>(sql`
+    SELECT DISTINCT ON (unit_id, stay_date)
+      unit_id, stay_date::text AS stay_date, action, mode, value, price_before, price_target, price_after,
+      status, created_at, created_by
+    FROM price_adjustments
+    WHERE stay_date >= ${today}
+    ORDER BY unit_id, stay_date, id DESC
+  `);
+  return (rows.rows ?? [])
+    .filter((r) => r.action === 'cut' && r.status !== 'error' && r.status !== 'pending')
+    .map((r) => ({
+      unitId: r.unit_id,
+      date: r.stay_date.slice(0, 10),
+      mode: r.mode === 'fixed' || r.mode === 'percent' ? r.mode : null,
+      value: num(r.value),
+      before: num(r.price_before),
+      after: num(r.price_after) ?? num(r.price_target),
+      status: r.status,
+      createdAt: new Date(r.created_at).toISOString(),
+      createdBy: r.created_by,
+    }));
 }

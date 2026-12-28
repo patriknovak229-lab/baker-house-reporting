@@ -330,3 +330,29 @@ export interface AdjustmentsResponse {
   errors: string[];
   generatedAt: string;
 }
+
+/** A cut the app made that is still in force (latest app action on that night). */
+export interface ActiveCut {
+  unitId: string;
+  date: string;
+  mode: CutMode | null;
+  value: number | null;
+  /** Nightly price before the cut. */
+  before: number | null;
+  /** Nightly price after it (PriceLabs' repriced figure, else the target). */
+  after: number | null;
+  /** price_adjustments status: saved / repriced / pushed / verified. */
+  status: string;
+  createdAt: string;
+  createdBy: string | null;
+}
+
+export interface ActiveCutsResponse {
+  cuts: ActiveCut[];
+}
+
+/** "−15 %" / "fixed 4 500 Kč". */
+export function cutLabel(c: Pick<ActiveCut, 'mode' | 'value'>): string {
+  if (c.value === null) return 'cut';
+  return c.mode === 'fixed' ? `fixed ${c.value.toLocaleString('cs-CZ')} Kč` : `−${Math.abs(c.value)} %`;
+}

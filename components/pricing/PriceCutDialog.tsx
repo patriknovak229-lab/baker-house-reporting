@@ -17,6 +17,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { czk } from '@/components/analytics/kit';
 import { PARITY_UNITS } from '@/data/parityConfig';
 import { PRICE_CUT } from '@/data/priceCutConfig';
+import { PRICE_ADJUSTED_EVENT } from '@/components/pricing/priceCuts';
 import type {
   AdjustmentLogRow,
   CutApplyResponse,
@@ -25,7 +26,7 @@ import type {
   CutPreviewRow,
 } from '@/utils/priceCut';
 
-export const PRICE_ADJUSTED_EVENT = 'bh:price-adjusted';
+export { PRICE_ADJUSTED_EVENT };
 
 export interface PriceCutPrefill {
   unitIds: string[];
