@@ -84,6 +84,49 @@ export default function PriceAdjustmentsCard() {
     }
   }
 
+  async function checkBatch(batchId: string) {
+    setBusy(batchId);
+    setNotice(null);
+    try {
+      const res = await fetch('/api/pricing/adjustments/verify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ batchId }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(json?.error ?? `HTTP ${res.status}`);
+      const rows = (json.rows ?? []) as AdjustmentsResponse['log'];
+      const ok = rows.filter((r) => r.status === 'verified').length;
+      const push = rows.find((r) => r.pushStatus)?.pushStatus;
+      setNotice(
+        ok === rows.length
+          ? `All ${rows.length} night(s) are live in Beds24.`
+          : `${ok} of ${rows.length} night(s) live in Beds24${push ? ` · PriceLabs Sync Now: ${push}` : ''}. PriceLabs sometimes queues a Sync Now for a while — check again later.`,
+      );
+      load();
+    } catch (err) {
+      setNotice(`Could not check: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  // Changes from the last 3 days not yet confirmed in Beds24. The dialog only
+  // re-checks for its first few minutes; a Sync Now PriceLabs keeps queued
+  // longer (seen: ~5 h) is confirmed from here.
+  const unconfirmed = (() => {
+    if (!data) return [];
+    const since = Date.now() - 3 * 86_400_000;
+    const byBatch = new Map<string, AdjustmentsResponse['log']>();
+    for (const r of data.log) {
+      if (Date.parse(r.createdAt) < since) continue;
+      byBatch.set(r.batchId, [...(byBatch.get(r.batchId) ?? []), r]);
+    }
+    return [...byBatch.entries()]
+      .filter(([, rows]) => rows.some((r) => ['saved', 'repriced', 'pushed'].includes(r.status)))
+      .map(([batchId, rows]) => ({ batchId, rows }));
+  })();
+
   const title = 'Price cuts in PriceLabs';
   const subtitle = (
     <>
@@ -124,6 +167,28 @@ export default function PriceAdjustmentsCard() {
               </span>
             ))}
           </div>
+
+          {unconfirmed.map(({ batchId, rows }) => (
+            <div
+              key={batchId}
+              className="mb-2 flex flex-wrap items-center gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900"
+            >
+              <span>
+                {rows[0].action === 'remove' ? 'Removal' : 'Cut'} of {rows.length} night{rows.length === 1 ? '' : 's'} (
+                {[...new Set(rows.map((r) => PARITY_UNITS.find((u) => u.id === r.unitId)?.label ?? r.unitId))].join(', ')},{' '}
+                {rows.map((r) => fmtDate(r.stayDate)).join(', ')}) — not confirmed in Beds24 yet
+                {rows.find((r) => r.pushStatus)?.pushStatus ? ` · Sync Now ${rows.find((r) => r.pushStatus)!.pushStatus}` : ''}
+              </span>
+              <button
+                type="button"
+                disabled={busy !== null}
+                onClick={() => checkBatch(batchId)}
+                className="ml-auto rounded border border-amber-300 bg-white px-2 py-0.5 font-medium hover:bg-amber-100 disabled:opacity-40"
+              >
+                {busy === batchId ? 'Checking…' : 'Check Beds24'}
+              </button>
+            </div>
+          ))}
 
           <h3 className="mt-3 mb-2 text-xs font-semibold uppercase text-gray-500">Set in PriceLabs now</h3>
           {data.active.length === 0 ? (
