@@ -1,6 +1,6 @@
 'use client';
 import Link from 'next/link';
-import { useSession, signOut } from 'next-auth/react';
+import { useSession, signIn, signOut } from 'next-auth/react';
 import type { Role, Tab } from '@/utils/roles';
 import { canAccessAnalytics, canAccessTab } from '@/utils/roles';
 
@@ -72,13 +72,25 @@ export default function Nav({ activeTab, onTabChange, role: roleProp }: NavProps
           )}
         </nav>
 
-        {/* User + sign out — sign-out becomes an icon-only chip on mobile so
-            the strip stays narrow. Name still hides under sm: as before. */}
+        {/* User + switch account + sign out — sign-out becomes an icon-only
+            chip on mobile so the strip stays narrow. Name still hides under sm:
+            as before. Switch account goes straight to Google's account chooser
+            (prompt=select_account): without it Google silently reuses the one
+            account the browser is signed in to, so e.g. a Chrome profile signed
+            in as truthseeker could never open the app as the admin. A switch to
+            an account with no role is refused and the current session stays. */}
         {session?.user && (
           <div className="flex items-center gap-2 sm:gap-3 ml-auto shrink-0">
-            <span className="text-sm text-gray-500 hidden sm:block">
+            <span className="text-sm text-gray-500 hidden sm:block" title={session.user.email ?? undefined}>
               {session.user.name}
             </span>
+            <button
+              onClick={() => signIn('google', { redirectTo: window.location.pathname }, { prompt: 'select_account' })}
+              className="text-xs text-gray-400 hover:text-gray-600 transition-colors hidden sm:inline"
+              title="Sign in with a different Google account"
+            >
+              Switch account
+            </button>
             <button
               onClick={() => signOut({ callbackUrl: '/login' })}
               className="text-xs text-gray-400 hover:text-gray-600 transition-colors flex items-center gap-1"

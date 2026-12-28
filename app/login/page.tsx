@@ -6,9 +6,13 @@ import { redirect } from 'next/navigation';
 //  - operator (default): `google` provider → reporting app.
 //  - viewer (`?view=1`, used by the /occupancy redirect): `google-viewer`
 //    provider → occupancy page.
+// `prompt: 'select_account'` makes Google show its account chooser even when the
+// browser holds only one Google account — otherwise Google silently reuses that
+// account and there is no way to sign in to the app as anyone else (e.g. the
+// admin account from a Chrome profile signed in as truthseeker).
 async function signInOperator() {
   'use server';
-  await signIn('google', { redirectTo: '/' });
+  await signIn('google', { redirectTo: '/' }, { prompt: 'select_account' });
 }
 async function signInViewer() {
   'use server';
