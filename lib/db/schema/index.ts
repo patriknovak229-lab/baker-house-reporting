@@ -22,6 +22,7 @@ export * from './reservationOverrides';
 export * from './bookingsMirror';
 export * from './marketSnapshots';
 export * from './priceSnapshots';
+export * from './searchChecks';
 export * from './roomMoves';
 export * from './corporate';
 export * from './webFunnel';

@@ -12,6 +12,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Card, Empty, czk, pct } from '@/components/analytics/kit';
 import { PARITY_UNITS } from '@/data/parityConfig';
+import PriceCutDialog, { type PriceCutPrefill } from '@/components/pricing/PriceCutDialog';
 import {
   BOOST_LEVELS,
   type BoostedFlag,
@@ -168,6 +169,7 @@ export default function BoosterCandidates() {
   const [boostOnly, setBoostOnly] = useState(false);
   /** Ticks saved in this session, overlaid on the loaded data. */
   const [flagOverrides, setFlagOverrides] = useState<Record<string, BoostedFlag | null>>({});
+  const [cut, setCut] = useState<PriceCutPrefill | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -355,13 +357,27 @@ export default function BoosterCandidates() {
                       {/* No live price or history on any open unit → the value is unknown, not zero. */}
                       {units.some((u) => u.expectedGain !== null) ? signedCzk(d.expectedGain) : '—'}
                     </td>
-                    <td className="px-3 py-2 text-center">
+                    <td className="px-3 py-2 text-center whitespace-nowrap">
                       <span
                         title={verdict.explain}
                         className={`inline-block whitespace-nowrap px-2 py-0.5 rounded text-[11px] font-semibold ${verdict.chip}`}
                       >
                         {d.verdict === 'boost' ? `Boost ${econ.boostLevel} %` : verdict.label}
                       </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setCut({
+                            unitIds: units.filter((u) => u.openRooms > 0).map((u) => u.unitId),
+                            dates: [d.date],
+                            context: `Booster list ${fmtDateShort(d.date)}: ${verdict.label}${d.cityDemand ? ` · ${DEMAND_BADGE[d.cityDemand].label} demand` : ''}. Set the nights to the stay you want to win (usually 2).`,
+                          })
+                        }
+                        className={`ml-1.5 text-[11px] ${d.verdict === 'check-price' ? 'rounded bg-rose-600 px-1.5 py-0.5 font-semibold text-white hover:bg-rose-700' : 'text-rose-700 hover:underline'}`}
+                        title="Lower this date's price in PriceLabs"
+                      >
+                        Cut price
+                      </button>
                     </td>
                     <td className="px-3 py-2">
                       <BoostedCell
@@ -391,6 +407,7 @@ export default function BoosterCandidates() {
           </div>
         ))}
       </dl>
+      {cut && <PriceCutDialog prefill={cut} onClose={() => setCut(null)} />}
     </Card>
   );
 }

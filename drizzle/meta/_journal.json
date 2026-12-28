@@ -239,6 +239,13 @@
       "when": 1796823387314,
       "tag": "0033_corporate_client_only",
       "breakpoints": true
+    },
+    {
+      "idx": 34,
+      "version": "7",
+      "when": 1798493161109,
+      "tag": "0034_search_checks_price_adjustments",
+      "breakpoints": true
     }
   ]
 }

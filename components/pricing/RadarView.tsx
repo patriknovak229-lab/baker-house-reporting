@@ -23,6 +23,8 @@ import type {
 } from '@/utils/radarTypes';
 import { PARITY_UNITS } from '@/data/parityConfig';
 import BoosterCandidates from '@/components/pricing/BoosterCandidates';
+import SearchPosition from '@/components/pricing/SearchPosition';
+import PriceAdjustmentsCard from '@/components/pricing/PriceAdjustmentsCard';
 
 // ── Demand styling ────────────────────────────────────────────────────────────
 
@@ -460,7 +462,11 @@ export default function RadarView() {
         })}
       </section>
 
+      <SearchPosition />
+
       <BoosterCandidates />
+
+      <PriceAdjustmentsCard />
 
       {/* Demand calendar */}
       <Card

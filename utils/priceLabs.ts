@@ -6,13 +6,15 @@
  * `utils/analyticsTypes.ts` for what that mistake costs).
  *
  * SCOPE DISCIPLINE: this module exposes only GETs and the one POST that reads
- * prices. PriceLabs also has `update_listing_data`,
- * `update_listing_date_overrides`, `delete_listing_date_overrides` and
- * `refresh_listing_pricing` — all of which change what guests are charged on live
- * listings. They are deliberately absent. PriceLabs is the property's pricing
- * engine; analytics observes it and never steers it. Adding a write here would
- * make a reporting page capable of moving rates, which is not a capability this
- * app should have.
+ * prices. Analytics observes PriceLabs and never steers it.
+ *
+ * The writes that change what guests are charged (date overrides, refresh,
+ * push) live in `utils/priceLabsWrite.ts` — added 2026-12-28 at Patrik's
+ * explicit request for a price-cut action. They are reachable only through the
+ * admin-guarded /api/pricing/adjustments routes, every call is logged in
+ * `price_adjustments`, and the guardrails (cuts only, never below variable
+ * cost, PriceLabs' daily limits) are in data/priceCutConfig.ts. Keep new
+ * writes there, never here, so a read path can never move a rate by accident.
  *
  * WHAT THE DATA IS: a comp set scraped from Airbnb and VRBO around the property's
  * coordinates, bucketed by bedroom count. Occupancy inference is sound even for
@@ -54,7 +56,8 @@ function apiKey(): string {
   return key;
 }
 
-async function call<T>(path: string, init?: RequestInit): Promise<T> {
+/** Shared transport — also used by utils/priceLabsWrite.ts. */
+export async function priceLabsCall<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`${BASE_URL}${path}`, {
     ...init,
     headers: {
@@ -130,7 +133,7 @@ export interface PriceLabsListing {
 }
 
 export async function fetchListings(): Promise<PriceLabsListing[]> {
-  const body = await call<{ listings?: PriceLabsListing[] }>('/listings');
+  const body = await priceLabsCall<{ listings?: PriceLabsListing[] }>('/listings');
   return body.listings ?? [];
 }
 
@@ -164,7 +167,7 @@ export async function fetchListingMetrics(
   listingId: string,
   pms = 'beds24',
 ): Promise<ListingMetrics> {
-  const body = await call<{ data: ListingMetrics }>(
+  const body = await priceLabsCall<{ data: ListingMetrics }>(
     `/listing_metrics?listing_id=${encodeURIComponent(listingId)}&pms_name=${encodeURIComponent(pms)}`,
   );
   return body.data;
@@ -204,7 +207,7 @@ export async function fetchNeighborhoodData(
   listingId: string,
   pms = 'beds24',
 ): Promise<NeighborhoodData> {
-  const body = await call<{ data: NeighborhoodData; status?: string }>(
+  const body = await priceLabsCall<{ data: NeighborhoodData; status?: string }>(
     `/neighborhood_data?listing_id=${encodeURIComponent(listingId)}&pms=${encodeURIComponent(pms)}`,
   );
   return body.data;
@@ -309,11 +312,77 @@ export async function fetchListingPrices(
   dateTo: string,
   pms = 'beds24',
 ): Promise<ListingPrices | null> {
-  const body = await call<ListingPrices[]>('/listing_prices', {
+  const body = await priceLabsCall<ListingPrices[]>('/listing_prices', {
     method: 'POST',
     body: JSON.stringify({
       listings: [{ id: listingId, pms, dateFrom, dateTo, reason: false }],
     }),
   });
   return body.find((entry) => entry.id === listingId) ?? body[0] ?? null;
+}
+
+// ── Price detail for repricing (reads) ───────────────────────────────────────
+
+/** One night with the numbers a price cut needs. */
+export interface NightPriceDetail {
+  date: string;
+  /** PriceLabs' final price — what Beds24 holds after the last push. */
+  price: number | null;
+  /** Recommendation after customizations, before the min/max clamp. */
+  customized: number | null;
+  /** The min price PriceLabs applied to this night (listing min, or a per-date floor). */
+  minimum: number | null;
+  /** False when the night is booked or closed (user_price −1 / unbookable). */
+  sellable: boolean;
+}
+
+/**
+ * listing_prices with `reason: true` for a short span — the per-night
+ * breakdown (customized price, the applied minimum). Heavier than the plain
+ * pull, so only for the handful of nights a cut touches.
+ */
+export async function fetchNightPriceDetail(
+  listingId: string,
+  dateFrom: string,
+  dateTo: string,
+  pms = 'beds24',
+): Promise<Map<string, NightPriceDetail>> {
+  const body = await priceLabsCall<(ListingPrices & { data?: (ListingPriceDay & { reason?: { listing_info?: Record<string, unknown> } })[] })[]>(
+    '/listing_prices',
+    {
+      method: 'POST',
+      body: JSON.stringify({ listings: [{ id: listingId, pms, dateFrom, dateTo, reason: true }] }),
+    },
+  );
+  const entry = body.find((e) => e.id === listingId) ?? body[0];
+  const problem = listingPricesProblem(entry);
+  if (problem) throw new PriceLabsError(`PriceLabs has no prices for ${listingId}: ${problem}`);
+  const out = new Map<string, NightPriceDetail>();
+  for (const d of entry.data ?? []) {
+    const info = d.reason?.listing_info ?? {};
+    out.set(d.date, {
+      date: d.date,
+      price: plNumber(d.price),
+      customized: plNumber(info.customized_price),
+      minimum: plNumber(info.minimum_price),
+      sellable: plNumber(d.user_price) !== null && Number(d.unbookable ?? 0) !== 1,
+    });
+  }
+  return out;
+}
+
+/** Date-specific overrides currently set on a listing (from `startDate`, default today). */
+export async function fetchListingOverrides(
+  listingId: string,
+  startDate?: string,
+  endDate?: string,
+  pms = 'beds24',
+): Promise<import('@/utils/priceCut').PriceLabsOverride[]> {
+  const params = new URLSearchParams({ pms });
+  if (startDate) params.set('start_date', startDate);
+  if (endDate) params.set('end_date', endDate);
+  const body = await priceLabsCall<{ overrides?: import('@/utils/priceCut').PriceLabsOverride[] }>(
+    `/listings/${encodeURIComponent(listingId)}/overrides?${params.toString()}`,
+  );
+  return Array.isArray(body.overrides) ? body.overrides : [];
 }
