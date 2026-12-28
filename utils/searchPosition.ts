@@ -226,6 +226,8 @@ export interface SearchPositionResponse {
   rows: SearchStayRow[];
   /** The plan's horizon in days. */
   horizonDays: number;
+  /** False when the no-check-in/out restrictions could not be read — the list is then unfiltered. */
+  restrictionsRead: boolean;
   generatedAt: string;
 }
 

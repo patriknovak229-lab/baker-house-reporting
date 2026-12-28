@@ -144,8 +144,9 @@ export default function SearchPosition() {
       Where Baker House ranks in a logged-out Brno search and how our price sits in the field (apartments and studios
       when there are at least 15 of them, otherwise every property). Overpriced = at least {pct(OVERPRICED_SHARE)} of
       the field is cheaper; above median from {pct(ABOVE_MEDIAN_SHARE)}. Stays listed are the ones we can still sell:
-      2 nights for the studios, 2–3 nights for the 2BRs (4 adults), and single gap nights within a week. Prices are
-      stay totals as the search shows them (non-refundable where offered).
+      2 nights for the studios, 2–3 nights for the 2BRs (4 adults), and single gap nights within a week — never
+      arriving on a no-check-in day or leaving on a no-check-out day. Prices are stay totals as the search shows them
+      (non-refundable where offered).
     </>
   );
 
@@ -170,8 +171,14 @@ export default function SearchPosition() {
               ))}
             </div>
             <span className="text-gray-400">
-              {captured} of {data.rows.length} checked · open units from the PriceLabs snapshot
+              {captured} of {data.rows.length} checked · open units from the PriceLabs snapshot, minus no-check-in /
+              no-check-out days
             </span>
+            {!data.restrictionsRead && (
+              <span className="text-amber-700" title="Beds24 restrictions could not be read">
+                stay restrictions not applied
+              </span>
+            )}
             <button type="button" onClick={load} className="ml-auto text-gray-500 hover:text-gray-800">
               Reload
             </button>
@@ -210,7 +217,13 @@ export default function SearchPosition() {
                           </span>
                         </td>
                         <td className="px-3 py-2 text-xs text-gray-600">
-                          {r.openUnits.length === 0 ? <span className="text-gray-400">booked</span> : r.openUnits.map(unitLabel).join(', ')}
+                          {r.openUnits.length === 0 ? (
+                            <span className="text-gray-400" title="Booked, below min stay, or a no-check-in / no-check-out day">
+                              not sellable
+                            </span>
+                          ) : (
+                            r.openUnits.map(unitLabel).join(', ')
+                          )}
                         </td>
                         <td className="px-3 py-2 text-right tabular-nums whitespace-nowrap">
                           {s?.ourRank ? (

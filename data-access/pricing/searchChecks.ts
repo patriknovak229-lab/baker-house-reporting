@@ -3,23 +3,31 @@
  *
  * Captures arrive from the operator's browser (utils/searchBookmarklet.ts →
  * /search-capture → POST /api/pricing/search) and are stored append-only.
- * The card shows, for every stay worth checking in the next 14 days, the
- * latest capture and the one before it.
+ * The card shows, for every stay worth checking in the next 14 days (chosen by
+ * utils/searchPlan.ts), the latest capture and the one before it.
  *
- * "Worth checking" mirrors how the apartments actually sell (Booking.com,
- * Mar–Dec 2026: 2 nights = 50 % of bookings, 3 nights 18 %, 1 night 13 %):
- *   - 2 nights · 2 adults when a studio can sell the stay,
- *   - 2 nights · 4 adults when a 2BR can sell it (3 nights when only a 3-night
- *     stay sells — the 2BRs carry seasonal min-stay 3),
- *   - 1 night · 2 adults within 7 days, on a single open night between bookings.
- * Availability comes from the PriceLabs snapshot (market_daily), like the
- * parity sweep planner.
+ * Inputs to the plan: availability + min stay from the PriceLabs snapshot
+ * (market_daily, like the parity sweep), and the stay restrictions set on
+ * Transactions (no check-in / no check-out — Beds24 calendar overrides), read
+ * from the 5-minute cache /api/bookings/restrictions keeps, else live from
+ * Beds24. If neither can be read the list is shown unfiltered (and says so)
+ * rather than empty.
  */
 import { and, desc, eq, gte, lte } from 'drizzle-orm';
 import { db } from '@/lib/db';
 import { searchChecks } from '@/lib/db/schema';
 import { PARITY_UNITS } from '@/data/parityConfig';
-import { loadNightMap, staySellablePerMarket, type NightMap } from '@/data-access/pricing/planSlots';
+import { loadNightMap } from '@/data-access/pricing/planSlots';
+import { getAccessToken } from '@/utils/beds24Auth';
+import { BEDS24_API_BASE, getRedis } from '@/utils/beds24Reservations';
+import {
+  eachDay,
+  overrideByDay,
+  restrictionsForRoom,
+  type CalendarOverrideEntry,
+  type StayRestriction,
+} from '@/utils/stayRestrictions';
+import { canSellStay, NO_RULES, planSearches, SEARCH_HORIZON_DAYS, type StayRules } from '@/utils/searchPlan';
 import { pragueToday } from '@/utils/periodUtils';
 import {
   bookingSearchUrl,
@@ -33,10 +41,10 @@ import {
   type SearchTopCard,
 } from '@/utils/searchPosition';
 
-export const SEARCH_HORIZON_DAYS = 14;
-const ONE_NIGHT_DAYS = 7;
 /** Captures older than this before the stay are still shown, but nothing older is read. */
 const READ_AHEAD_DAYS = 60;
+/** Written by GET /api/bookings/restrictions (5-minute cache of every stay restriction). */
+const RESTRICTIONS_CACHE_KEY = 'baker:stay-restrictions-cache';
 
 function addDays(iso: string, days: number): string {
   const d = new Date(`${iso}T00:00:00Z`);
@@ -48,44 +56,46 @@ function daysBetween(fromIso: string, toIso: string): number {
   return Math.round((Date.parse(`${toIso}T00:00:00Z`) - Date.parse(`${fromIso}T00:00:00Z`)) / 86_400_000);
 }
 
-function nightOpen(map: NightMap, unitId: string, date: string): boolean {
-  return map.get(unitId)?.get(date)?.sellable === true;
-}
-
-interface PlannedSearch {
-  checkIn: string;
-  nights: number;
-  adults: number;
-  openUnits: string[];
-}
-
-/** The searches that matter for the next `horizon` days, given the night map. */
-export function planSearches(today: string, map: NightMap, horizon = SEARCH_HORIZON_DAYS): PlannedSearch[] {
-  const studios = PARITY_UNITS.filter((u) => u.shortStayNights === 2).map((u) => u.id);
-  const twoBeds = PARITY_UNITS.filter((u) => u.shortStayNights === 3).map((u) => u.id);
-  const out: PlannedSearch[] = [];
-
-  for (let lead = 0; lead < horizon; lead++) {
-    const checkIn = addDays(today, lead);
-
-    if (lead < ONE_NIGHT_DAYS) {
-      // A single open night between two closed ones (or a closed next night):
-      // only a 1-night stay can fill it.
-      const gapUnits = PARITY_UNITS.map((u) => u.id).filter(
-        (id) => staySellablePerMarket(map, id, checkIn, 1) && !nightOpen(map, id, addDays(checkIn, 1)),
+/** No-check-in / no-check-out days per unit; `ok: false` when they could not be read. */
+async function loadStayRules(from: string, to: string): Promise<{ rules: StayRules; ok: boolean }> {
+  let list: StayRestriction[] | null = null;
+  const redis = getRedis();
+  if (redis) list = await redis.get<StayRestriction[]>(RESTRICTIONS_CACHE_KEY).catch(() => null);
+  if (!list) {
+    try {
+      const token = await getAccessToken();
+      const params = new URLSearchParams({ startDate: from, endDate: to, includeOverride: 'true' });
+      for (const u of PARITY_UNITS) params.append('roomId', String(u.beds24RoomId));
+      const res = await fetch(`${BEDS24_API_BASE}/inventory/rooms/calendar?${params}`, {
+        headers: { token },
+        cache: 'no-store',
+      });
+      if (!res.ok) throw new Error(`Beds24 calendar ${res.status}`);
+      const json = (await res.json()) as { data?: { roomId?: number; calendar?: CalendarOverrideEntry[] }[] };
+      list = (json.data ?? []).flatMap((row) =>
+        typeof row.roomId === 'number' ? restrictionsForRoom(row.roomId, overrideByDay(row.calendar ?? [])) : [],
       );
-      if (gapUnits.length > 0) out.push({ checkIn, nights: 1, adults: 2, openUnits: gapUnits });
+    } catch (err) {
+      console.warn('[pricing-search] stay restrictions unreadable — plan not filtered:', err);
+      return { rules: NO_RULES, ok: false };
     }
-
-    const studioOpen = studios.filter((id) => staySellablePerMarket(map, id, checkIn, 2));
-    if (studioOpen.length > 0) out.push({ checkIn, nights: 2, adults: 2, openUnits: studioOpen });
-
-    const twoBed2 = twoBeds.filter((id) => staySellablePerMarket(map, id, checkIn, 2));
-    const twoBed3 = twoBeds.filter((id) => staySellablePerMarket(map, id, checkIn, 3));
-    if (twoBed2.length > 0) out.push({ checkIn, nights: 2, adults: 4, openUnits: twoBed2 });
-    else if (twoBed3.length > 0) out.push({ checkIn, nights: 3, adults: 4, openUnits: twoBed3 });
   }
-  return out;
+
+  const rules: StayRules = { noArrival: new Map(), noDeparture: new Map() };
+  const add = (m: Map<string, Set<string>>, unitId: string, days: string[]) => {
+    const set = m.get(unitId) ?? new Set<string>();
+    for (const d of days) set.add(d);
+    m.set(unitId, set);
+  };
+  for (const r of list) {
+    if (!r.effective) continue; // a flag on one physical unit of a virtual room restricts no sale
+    const unitId = PARITY_UNITS.find((u) => u.beds24RoomId === r.roomId)?.id;
+    if (!unitId) continue;
+    const days = eachDay(r.from, r.to);
+    if (r.kind === 'noCheckIn' || r.kind === 'noCheckInOrCheckOut') add(rules.noArrival, unitId, days);
+    if (r.kind === 'noCheckOut' || r.kind === 'noCheckInOrCheckOut') add(rules.noDeparture, unitId, days);
+  }
+  return { rules, ok: true };
 }
 
 export async function saveSearchCapture(
@@ -160,8 +170,9 @@ export function toCaptureView(row: SearchCheckRow): SearchCaptureView {
 
 export async function readSearchPosition(): Promise<SearchPositionResponse> {
   const today = pragueToday();
-  const [map, rows] = await Promise.all([
+  const [map, stayRules, rows] = await Promise.all([
     loadNightMap(today, addDays(today, SEARCH_HORIZON_DAYS + 3)),
+    loadStayRules(today, addDays(today, SEARCH_HORIZON_DAYS + 3)),
     db
       .select()
       .from(searchChecks)
@@ -199,13 +210,21 @@ export async function readSearchPosition(): Promise<SearchPositionResponse> {
     });
   };
 
-  for (const p of planSearches(today, map)) push(p.checkIn, p.nights, p.adults, p.openUnits, true);
+  for (const p of planSearches(today, map, PARITY_UNITS, stayRules.rules)) {
+    push(p.checkIn, p.nights, p.adults, p.openUnits, true);
+  }
   // Stays captured by hand that the plan does not list (other lengths, later dates).
   for (const r of rows) {
-    const open = PARITY_UNITS.map((u) => u.id).filter((id) => staySellablePerMarket(map, id, r.checkIn, r.nights));
+    const open = PARITY_UNITS.map((u) => u.id).filter((id) => canSellStay(map, stayRules.rules, id, r.checkIn, r.nights));
     push(r.checkIn, r.nights, r.adults, open, false);
   }
 
   out.sort((a, b) => a.checkIn.localeCompare(b.checkIn) || a.adults - b.adults || a.nights - b.nights);
-  return { today, rows: out, horizonDays: SEARCH_HORIZON_DAYS, generatedAt: new Date().toISOString() };
+  return {
+    today,
+    rows: out,
+    horizonDays: SEARCH_HORIZON_DAYS,
+    restrictionsRead: stayRules.ok,
+    generatedAt: new Date().toISOString(),
+  };
 }
