@@ -3,26 +3,32 @@
  *
  * HOW A CUT BECOMES A PRICELABS OVERRIDE
  * ---------------------------------------
- * PriceLabs computes `customized` (its recommendation after customizations),
- * then clamps it to the listing's min price. A plain "−10 %" override applies to
- * the recommendation and is clamped by the same min — so on the many winter
- * nights already sitting at the min it would change nothing (37 of 72 open
- * unit-nights on 28 Dec).
+ * PriceLabs computes `customized` (its recommendation after customizations,
+ * a date "% override" included), then clamps it to the night's min price.
  *
- * So "% off" is written as TWO fields on the date:
- *   price −10 (percent)  +  min_price = today's price × 0.9 (fixed, that date only)
- * Final = max(per-date floor, recommendation × 0.9) = today's price × 0.9 —
- * exactly the cut the operator asked for whether or not the min was binding,
- * and it still follows PriceLabs UP if demand rises. "Fixed price" writes a
- * fixed override (fixed overrides ignore the listing min).
+ * The min price is left alone. "% off" is written as a plain percent override,
+ * so PriceLabs keeps moving the night with demand, both up and down, and the
+ * cut rides on top. Only when the cut lands BELOW the min price is that one
+ * night's floor lowered to the cut price (min_price, fixed, that date only).
+ * Otherwise the clamp would swallow the cut, as on the many winter nights
+ * already sitting at the min. Until 29 Dec 2026 every % cut pinned the floor at
+ * the cut price, which froze the night there. Patrik: touch the min only when
+ * we cut below it.
+ *
+ * The % counts from what the night would cost WITHOUT a date override, i.e.
+ * the recommendation with any existing % override taken back out, floored at
+ * the regular min. So re-cutting a night replaces the earlier cut instead of
+ * compounding on it. "Fixed price" writes a fixed override (fixed overrides
+ * ignore the min).
  *
  * "Today's price" is PriceLabs' `price` for the night — what Beds24 holds after
  * the last push (checked against Beds24 on 69 nights, 28 Dec 2026). Its
  * `user_price` lags after a manual sync, so it is not used here.
  *
  * Fields an existing override already carries for the date (min stay,
- * check-in/out rules, max price, base price, lead-time expiry) are copied into
- * the new entry, so a cut never silently drops a restriction set in PriceLabs.
+ * check-in/out rules, max/min price set by hand, base price, lead-time expiry)
+ * are copied into the new entry, so a cut never silently drops a rule set in
+ * PriceLabs. A floor the APP wrote earlier is not carried: it was ours.
  */
 import { PRICE_CUT, VARIABLE_COST_PER_NIGHT } from '@/data/priceCutConfig';
 
@@ -123,12 +129,60 @@ export function validateRemoveRequest(raw: unknown, today: string, knownUnits: s
   return { req: { unitId: r.unitId, dates, applyNow: r.applyNow !== false } };
 }
 
-/** The nightly price a cut should produce from today's price. */
-export function targetPrice(current: number, mode: CutMode, value: number): number {
-  return mode === 'fixed' ? Math.round(value) : Math.round(current * (1 + value / 100));
+/** The nightly price a cut produces from a starting price. */
+export function targetPrice(from: number, mode: CutMode, value: number): number {
+  return mode === 'fixed' ? Math.round(value) : Math.round(from * (1 + value / 100));
 }
 
-/** Fields of an existing override that are not about price and must survive a cut. */
+/** The % an override already applies to the night (0 when none or not a % override). */
+function overridePercent(o: PriceLabsOverride | null): number {
+  if (!o || o.price_type !== 'percent' || o.price === null || o.price === undefined || o.price === '') return 0;
+  const n = Number(o.price);
+  return Number.isFinite(n) && n > -100 ? n : 0;
+}
+
+export interface NightForCut {
+  /** PriceLabs' final price now (= Beds24 after the last push). */
+  current: number;
+  /** Recommendation after customizations, incl. a % date override, before the min clamp. */
+  customized: number | null;
+  /** The min PriceLabs applied to the night (listing min, or a per-date floor). */
+  minimum: number | null;
+}
+
+export interface CutPlan {
+  /** What the night would cost without any date override (the % counts from here). */
+  base: number;
+  /** The night's regular floor: listing min, or a floor set by hand in PriceLabs. */
+  floor: number | null;
+  target: number;
+  /** The cut lands below the floor, so that night's floor is lowered to the target. */
+  lowersFloor: boolean;
+}
+
+/**
+ * What a cut produces on one night, and whether the floor has to move.
+ * `listingMin` is the listing's own min price, needed when the night's
+ * applied minimum is a floor the app wrote earlier.
+ */
+export function planCut(
+  night: NightForCut,
+  mode: CutMode,
+  value: number,
+  existing: PriceLabsOverride | null,
+  listingMin: number | null,
+): CutPlan {
+  const appFloor = existing !== null && isAppOverride(existing) && isSet(existing.min_price);
+  const floor = appFloor ? listingMin : night.minimum ?? listingMin;
+  // Take an existing % override back out: the new entry replaces it.
+  const recommendation = night.customized === null ? null : night.customized / (1 + overridePercent(existing) / 100);
+  const base =
+    recommendation === null ? night.current : Math.round(Math.max(floor ?? 0, recommendation));
+  const target = targetPrice(base, mode, value);
+  return { base, floor, target, lowersFloor: mode === 'percent' && floor !== null && target < floor };
+}
+
+/** Fields of an existing override that must survive a cut (a hand-set min price too, see carriedFields). */
 const CARRY_FIELDS = [
   'min_stay',
   'check_in_check_out_enabled',
@@ -136,14 +190,19 @@ const CARRY_FIELDS = [
   'check_out',
   'max_price',
   'max_price_type',
+  'min_price',
+  'min_price_type',
   'base_price',
   'lead_time_expiry',
 ] as const;
 
 export function carriedFields(existing: PriceLabsOverride | null): Partial<PriceLabsOverride> {
   if (!existing) return {};
+  const byApp = isAppOverride(existing);
   const out: Record<string, unknown> = {};
   for (const f of CARRY_FIELDS) {
+    // A floor the app wrote was part of an earlier cut: the new cut decides again.
+    if (byApp && (f === 'min_price' || f === 'min_price_type')) continue;
     const v = existing[f];
     if (!isSet(v)) continue;
     if (f === 'check_in_check_out_enabled' && String(v) !== '1') continue;
@@ -160,10 +219,19 @@ export function carriedFields(existing: PriceLabsOverride | null): Partial<Price
     delete out.max_price;
     delete out.max_price_type;
   }
+  if (!('min_price' in out) || !('min_price_type' in out)) {
+    delete out.min_price;
+    delete out.min_price_type;
+  }
   return out as Partial<PriceLabsOverride>;
 }
 
-/** The entry to POST for one night. */
+/**
+ * The entry to POST for one night. `lowerFloorTo` is set only when the cut
+ * goes below the night's min price (CutPlan.lowersFloor): then that night's
+ * floor drops to the cut price. Otherwise no floor is written and the min price
+ * (or one set by hand in PriceLabs, carried over) stays in charge.
+ */
 export function buildOverrideEntry(
   date: string,
   mode: CutMode,
@@ -171,6 +239,7 @@ export function buildOverrideEntry(
   target: number,
   existing: PriceLabsOverride | null,
   reason: string,
+  lowerFloorTo: number | null = null,
 ): Record<string, unknown> {
   const base: Record<string, unknown> = { date, ...carriedFields(existing) };
   if (mode === 'percent') {
@@ -178,13 +247,31 @@ export function buildOverrideEntry(
       ...base,
       price: String(value),
       price_type: 'percent',
-      min_price: target,
-      min_price_type: 'fixed',
+      ...(lowerFloorTo === null ? {} : { min_price: lowerFloorTo, min_price_type: 'fixed' }),
       currency: PRICE_CUT.currency,
       reason,
     };
   }
   return { ...base, price: String(target), price_type: 'fixed', currency: PRICE_CUT.currency, reason };
+}
+
+/**
+ * Nights where PriceLabs still holds a floor the app did not ask for after a
+ * write. That happens if PriceLabs merges a posted entry into the old one
+ * instead of replacing it. Returned as "date → floor kept".
+ */
+export function leftoverFloors(
+  written: Record<string, unknown>[],
+  stored: PriceLabsOverride[],
+): { date: string; floor: number }[] {
+  const byDate = new Map(stored.map((o) => [o.date.slice(0, 10), o]));
+  const out: { date: string; floor: number }[] = [];
+  for (const e of written) {
+    if ('min_price' in e) continue;
+    const o = byDate.get(String(e.date));
+    if (o && isSet(o.min_price)) out.push({ date: String(e.date), floor: Number(o.min_price) });
+  }
+  return out;
 }
 
 export function cutReason(mode: CutMode, value: number, by: string | null, note: string): string {
@@ -197,7 +284,7 @@ export function isAppOverride(o: Pick<PriceLabsOverride, 'reason'> | null | unde
   return typeof o?.reason === 'string' && o.reason.startsWith(PRICE_CUT.reasonPrefix);
 }
 
-/** Does the override carry anything besides a price? Then removing it from the app would drop that too. */
+/** Does the override carry anything besides the app's price? Then removing it from the app would drop that too. */
 export function hasNonPriceFields(o: PriceLabsOverride): boolean {
   return Object.keys(carriedFields(o)).length > 0;
 }
@@ -250,9 +337,12 @@ export interface CutPreviewRow {
   current: number | null;
   /** PriceLabs' recommendation before the min clamp. */
   recommended: number | null;
+  /** The night's regular floor (listing min, or one set by hand in PriceLabs). */
   minPrice: number | null;
-  /** Today's price is the listing min (a plain % override would do nothing). */
+  /** Today's price sits at that floor. */
   atFloor: boolean;
+  /** The cut goes below the floor, so that night's floor is lowered to the target. */
+  lowersFloor: boolean;
   existing: { text: string; byApp: boolean } | null;
   target: number | null;
   before: NightEconomics | null;

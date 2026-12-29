@@ -6,7 +6,10 @@
  * PriceLabs allows 3 refreshes and 3 pushes per listing per day:
  *
  *   1. read   — listing_prices(reason) for the nights + existing overrides
- *   2. write  — POST overrides (utils/priceCut.ts builds each entry)
+ *               + the listing's own min price
+ *   2. write  — POST overrides (utils/priceCut.ts builds each entry; the min
+ *               price is only touched when a cut goes below it), then read
+ *               them back to catch a floor PriceLabs kept
  *   3. refresh_listing — reprice now; its answer is the new price per night
  *   4. push_prices — Sync Now to Beds24 (skipped when the operator chose
  *      "apply at the nightly sync", which costs no allowance)
@@ -23,6 +26,7 @@ import { PARITY_UNITS } from '@/data/parityConfig';
 import { PRICE_CUT } from '@/data/priceCutConfig';
 import {
   fetchListingOverrides,
+  fetchListings,
   fetchNightPriceDetail,
   type NightPriceDetail,
 } from '@/utils/priceLabs';
@@ -36,9 +40,10 @@ import {
   describeOverride,
   hasNonPriceFields,
   isAppOverride,
+  leftoverFloors,
   nightEconomics,
+  planCut,
   priceMatches,
-  targetPrice,
   type ActiveCut,
   type ActiveOverrideRow,
   type AdjustmentLogRow,
@@ -130,17 +135,25 @@ export async function readBudget(unitIds: string[] = KNOWN_UNIT_IDS): Promise<Li
 interface UnitState {
   nights: Map<string, NightPriceDetail>;
   overrides: Map<string, PriceLabsOverride>;
+  /** The listing's own min price — the floor under a per-date floor the app wrote earlier. */
+  listingMin: number | null;
 }
 
 export async function loadUnitState(unitId: string, dates: string[]): Promise<UnitState> {
   const listingId = listingIdOf(unitId);
   const from = dates[0];
   const to = dates[dates.length - 1];
-  const [nights, overrides] = await Promise.all([
+  const [nights, overrides, listings] = await Promise.all([
     fetchNightPriceDetail(listingId, from, to),
     fetchListingOverrides(listingId, from, to),
+    fetchListings().catch(() => []),
   ]);
-  return { nights, overrides: new Map(overrides.map((o) => [o.date.slice(0, 10), o])) };
+  const min = Number(listings.find((l) => l.id === listingId)?.min);
+  return {
+    nights,
+    overrides: new Map(overrides.map((o) => [o.date.slice(0, 10), o])),
+    listingMin: Number.isFinite(min) && min > 0 ? min : null,
+  };
 }
 
 export function previewRows(req: CutRequest, unitId: string, state: UnitState): CutPreviewRow[] {
@@ -152,26 +165,34 @@ export function previewRows(req: CutRequest, unitId: string, state: UnitState): 
     const warnings: string[] = [];
     let blocked: string | null = null;
 
-    const target = current === null ? null : targetPrice(current, req.mode, req.value);
+    const plan =
+      night && current !== null
+        ? planCut({ current, customized: night.customized, minimum: night.minimum }, req.mode, req.value, existing, state.listingMin)
+        : null;
+    const target = plan?.target ?? null;
     const before = current === null ? null : nightEconomics(current, unitId);
     const after = target === null ? null : nightEconomics(target, unitId);
 
     if (!night || current === null) blocked = 'No PriceLabs price for this night.';
     else if (!night.sellable) blocked = 'Booked or closed — nothing to sell.';
-    else if (target !== null && target >= current) blocked = `Not a cut: ${target} ≥ today's ${current}.`;
-    else if (after && after.contribution <= 0) {
+    else if (target !== null && target >= current) {
+      blocked =
+        existing && plan && plan.base !== current
+          ? `Not lower than today's ${current}: ${req.mode === 'percent' ? `${req.value} %` : 'that'} from ${plan.base} without the current override is ${target}.`
+          : `Not a cut: ${target} ≥ today's ${current}.`;
+    } else if (after && after.contribution <= 0) {
       blocked = `Below cost: Booking.com net ${after.netNightly} Kč ≤ ${after.variableCost} Kč variable cost per night.`;
     }
 
     if (existing) {
       warnings.push(
         isAppOverride(existing)
-          ? `Replaces the earlier app cut (${describeOverride(existing)}); today's price already includes it.`
+          ? `Replaces the earlier app cut (${describeOverride(existing)}) — counted from ${plan?.base ?? '?'}, the price without it.`
           : `PriceLabs already has an override here (${describeOverride(existing)}) — its price part is replaced, other rules kept.`,
       );
     }
-    if (night && current !== null && night.minimum !== null && current <= night.minimum && req.mode === 'percent') {
-      warnings.push(`At the min price (${night.minimum}) — the cut lowers this night's floor to ${target}.`);
+    if (plan?.lowersFloor) {
+      warnings.push(`Below the min price (${plan.floor}) — this night's floor is lowered to ${target}.`);
     }
 
     return {
@@ -181,8 +202,9 @@ export function previewRows(req: CutRequest, unitId: string, state: UnitState): 
       sellable: night?.sellable ?? false,
       current,
       recommended: night?.customized ?? null,
-      minPrice: night?.minimum ?? null,
-      atFloor: night !== null && current !== null && night.minimum !== null && current <= night.minimum,
+      minPrice: plan?.floor ?? null,
+      atFloor: plan !== null && current !== null && plan.floor !== null && current <= plan.floor,
+      lowersFloor: plan?.lowersFloor ?? false,
       existing: existing ? { text: describeOverride(existing), byApp: isAppOverride(existing) } : null,
       target,
       before,
@@ -284,6 +306,39 @@ async function refreshAndPush(
   step.message = notes.length > 0 ? notes.join(' · ') : null;
 }
 
+/**
+ * Read the overrides back after a write. A floor still there on a night where
+ * the app wrote none means PriceLabs kept the old one, and the night stays
+ * pinned. Recorded on the rows and returned as a note; null when all clean.
+ */
+async function checkLeftoverFloors(
+  listingId: string,
+  entries: Record<string, unknown>[],
+  dates: string[],
+  rowIds: number[],
+): Promise<string | null> {
+  let stored: PriceLabsOverride[];
+  try {
+    stored = await fetchListingOverrides(listingId, dates[0], dates[dates.length - 1]);
+  } catch {
+    return null; // the write went through; the check is a courtesy
+  }
+  // A floor set by hand is carried on purpose — only flag what the entry did not carry.
+  const kept = leftoverFloors(entries, stored);
+  if (kept.length === 0) return null;
+  const text = `PriceLabs kept the old floor on ${kept.map((k) => `${k.date} (${k.floor})`).join(', ')} — remove it in PriceLabs`;
+  const rows = await db.select().from(priceAdjustments).where(inArray(priceAdjustments.id, rowIds));
+  for (const r of rows) {
+    const k = kept.find((x) => x.date === r.stayDate);
+    if (!k) continue;
+    await db
+      .update(priceAdjustments)
+      .set({ error: `floor ${k.floor} kept by PriceLabs`, updatedAt: new Date() })
+      .where(eq(priceAdjustments.id, r.id));
+  }
+  return text;
+}
+
 export async function applyCut(req: CutRequest, by: string | null): Promise<CutApplyResponse> {
   const batchId = newBatchId('cut');
   const reason = cutReason(req.mode, req.value, by, req.note);
@@ -311,7 +366,15 @@ export async function applyCut(req: CutRequest, by: string | null): Promise<CutA
     }
 
     const entries = writable.map((r) =>
-      buildOverrideEntry(r.date, req.mode, req.value, r.target!, state.overrides.get(r.date) ?? null, reason),
+      buildOverrideEntry(
+        r.date,
+        req.mode,
+        req.value,
+        r.target!,
+        state.overrides.get(r.date) ?? null,
+        reason,
+        r.lowersFloor ? r.target : null,
+      ),
     );
     const inserted = await db
       .insert(priceAdjustments)
@@ -353,8 +416,11 @@ export async function applyCut(req: CutRequest, by: string | null): Promise<CutA
       continue;
     }
 
+    const kept = await checkLeftoverFloors(listingId, entries, writable.map((r) => r.date), rowIds);
+
     if (req.applyNow) await refreshAndPush(unitId, rowIds, budgets.get(unitId), step);
     else step.message = 'saved — PriceLabs applies it at its nightly refresh and sync';
+    if (kept) step.message = [kept, step.message].filter(Boolean).join(' · ');
   }
 
   const rows = await db.select().from(priceAdjustments).where(eq(priceAdjustments.batchId, batchId));

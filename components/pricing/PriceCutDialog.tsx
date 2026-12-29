@@ -353,10 +353,18 @@ export default function PriceCutDialog({
                       <td className="px-2 py-1.5 whitespace-nowrap">{r.unitLabel}</td>
                       <td className="px-2 py-1.5 text-right tabular-nums">
                         {r.current === null ? '—' : czk(r.current)}
-                        {r.atFloor && <span className="ml-1 text-[10px] text-amber-700" title={`Listing min ${r.minPrice}`}>min</span>}
+                        {r.atFloor && <span className="ml-1 text-[10px] text-amber-700" title={`At the min price (${r.minPrice})`}>min</span>}
                       </td>
                       <td className="px-2 py-1.5 text-right tabular-nums font-semibold">
                         {r.blocked || r.target === null ? '—' : czk(r.target)}
+                        {!r.blocked && r.lowersFloor && (
+                          <span
+                            className="ml-1 text-[10px] font-normal text-rose-700"
+                            title={`Below the min price (${r.minPrice}) — this night's floor is lowered to ${r.target}`}
+                          >
+                            floor ↓
+                          </span>
+                        )}
                       </td>
                       <td className="px-2 py-1.5 text-right tabular-nums">
                         {r.before ? czk(r.before.bookingNightly) : '—'}
@@ -381,6 +389,14 @@ export default function PriceCutDialog({
                 </tbody>
               </table>
             </div>
+
+            {preview && preview.rows.length > 0 && (
+              <p className="text-xs text-gray-500">
+                {mode === 'percent'
+                  ? 'The min price stays as it is, so PriceLabs keeps moving these nights with demand. Only a night cut below its min gets its own lower floor (marked floor ↓).'
+                  : 'A fixed price holds whatever PriceLabs recommends, until you remove it.'}
+              </p>
+            )}
 
             {applyError && <p className="text-sm text-red-700">Not applied: {applyError}</p>}
 
